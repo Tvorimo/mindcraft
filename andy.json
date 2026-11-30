@@ -1,5 +1,6 @@
 {
     "name": "andy",
+    "skin": "viltrumite",
 
     "model": "gpt-5.4-mini"
 
