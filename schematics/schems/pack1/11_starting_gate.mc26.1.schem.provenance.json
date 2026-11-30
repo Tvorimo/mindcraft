@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/11_starting_gate.mc26.1.schem",
+  "artifact": "11_starting_gate.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "a737c88ef84957451c926a0e69a8077343d6eac9a8b82772caf13f81dc7516c4",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

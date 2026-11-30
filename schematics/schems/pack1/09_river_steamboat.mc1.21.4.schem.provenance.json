@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/09_river_steamboat.mc1.21.4.schem",
+  "artifact": "09_river_steamboat.mc1.21.4.schem",
+  "targetVersion": "1.21.4",
+  "sha256": "dc478807f2a11946f779b74f98280aeca64a27b1db1bf62c575b356dfd0af8e7",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

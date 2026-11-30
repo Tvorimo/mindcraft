@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/17_strider_bath.mc26.1.schem",
+  "artifact": "17_strider_bath.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "b88be8953b9dc0cd24e1da6d820abe6000e8201652be286e067e9db5672e51eb",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

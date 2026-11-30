@@ -4,6 +4,8 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
+import { registerSchematicNoticeAgent } from '../utils/schematic/start_notice.js';
+import { parseAddressedSchematicRequest } from './schematic_request.js';
 import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { NPCContoller } from './npc/controller.js';
@@ -64,6 +66,7 @@ export class Agent {
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);
+        registerSchematicNoticeAgent(this.bot, this);
         
         // Connection Handler
         const onDisconnect = (event, reason) => {
@@ -122,7 +125,9 @@ export class Agent {
                 this._setupEventHandlers(save_data, init_message);
                 this.startEvents();
               
-                if (!load_mem) {
+                if (settings.task && this.task.task_type === 'schematic') {
+                    await this.task.initBotTask();
+                } else if (!load_mem) {
                     if (settings.task) {
                         this.task.initBotTask();
                         this.task.setAgentGoal();
@@ -139,7 +144,7 @@ export class Agent {
 
             } catch (error) {
                 console.error('Error in spawn event:', error);
-                process.exit(0);
+                process.exit(settings.task?.type === 'schematic' ? 2 : 0);
             }
         });
     }
@@ -270,6 +275,12 @@ export class Agent {
         const from_other_bot = convoManager.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
+            const request = parseAddressedSchematicRequest(message, this.name)
+                ?? parseAddressedSchematicRequest(`${this.name} ${message}`, this.name);
+            if (request?.addressedTo === this.name && (request.continuation || request.placementOverrides?.mode === 'destructive' || request.error)) {
+                await this.routeResponse(source, request.error || 'Explicit continuation and destructive schematic requests are unavailable; no build was started.');
+                return false;
+            }
             const user_command_name = containsCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
@@ -542,6 +553,11 @@ export class Agent {
                 await this.history.save();
                 // await new Promise(resolve => setTimeout(resolve, 3000)); // Wait 3 second for save to complete
                 console.log('Task finished:', res.message);
+                if (this.task.task_type === 'schematic' && process.env.TASK_RESULT_FILE) {
+                    const { writeFileSync } = await import('node:fs');
+                    writeFileSync(process.env.TASK_RESULT_FILE, JSON.stringify({ task_id: this.task.data.task_id, ...res }));
+                }
+                if (this.task.task_type === 'schematic' && res.message !== 'Task successful') process.exit(2);
                 this.killAll();
             }
         }

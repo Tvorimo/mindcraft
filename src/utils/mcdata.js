@@ -7,6 +7,8 @@ import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
+import { loadSchematicBuilder } from './schematic/builder_compat.js';
+import { trackBotWorldLifecycle } from './schematic/world_lifecycle.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -66,6 +68,9 @@ export function initBot(username) {
     }
 
     const bot = createBot(options);
+    // Register before login/respawn packets can be processed; schematic recovery
+    // must observe transitions even when world/entity references are retained.
+    trackBotWorldLifecycle(bot);
 
     // Throttle position packets to avoid kicks on Paper/Spigot servers
     // Paper enforces stricter packet rate limits than vanilla, causing ECONNRESET
@@ -115,6 +120,7 @@ export function initBot(username) {
     };
 
     bot.loadPlugin(pathfinder);
+    loadSchematicBuilder(bot);
     bot.loadPlugin(pvp);
     bot.loadPlugin(collectblock);
     bot.loadPlugin(autoEat);

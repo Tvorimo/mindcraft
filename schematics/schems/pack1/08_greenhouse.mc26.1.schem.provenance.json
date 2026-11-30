@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/08_greenhouse.mc26.1.schem",
+  "artifact": "08_greenhouse.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "7489e183a9b3d98d874bedbca99a07cb4c2dec8bfa0ba31639fd3930948dba07",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

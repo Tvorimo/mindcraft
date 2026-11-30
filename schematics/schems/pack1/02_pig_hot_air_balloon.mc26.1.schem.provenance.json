@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/02_pig_hot_air_balloon.mc26.1.schem",
+  "artifact": "02_pig_hot_air_balloon.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "3e8c87ab84e763000a70ad05827c413aa8760e3d779290138b03f24972d932e0",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

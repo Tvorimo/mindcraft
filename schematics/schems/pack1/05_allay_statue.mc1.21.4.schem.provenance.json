@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/05_allay_statue.mc1.21.4.schem",
+  "artifact": "05_allay_statue.mc1.21.4.schem",
+  "targetVersion": "1.21.4",
+  "sha256": "b835dd1491230d604dd1596073837b81feedb517bf48405f33241d16aa9676cb",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}
