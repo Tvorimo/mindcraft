@@ -252,3 +252,9 @@ This work is published in the paper [Collaborating Action by Action: A Multi-age
 Thanks to everyone who has submitted issues on and off Github, made suggestions, and generally helped make this a better project.
 
 ![Contributors](https://contrib.rocks/image?repo=mindcraft-bots/mindcraft)
+
+## Schematic offline checks
+
+Node 22 recommended. Run `npm run test:schematic` to recursively discover the offline schematic suite; it does not establish live-server behavior. For the pack1 audit, run `python3 schematics/tooling/audit_batch.py --pack pack1 --minecraft-version 1.21.4 --output-dir <new-output-directory>`. The `schematics/tooling/validation/pack1/batch_validation.json` and frozen symmetry and batch reports are historical snapshots, not freshly reproduced originals. See [schematic guidance](schematics/README.md) and [user guidance](schematics/USER_GUIDE.md).
+
+Schematic implementation references: [`!buildSchematic`](src/agent/commands/actions.js#L523), [`!listSchematics`](src/agent/commands/queries.js#L232), and [`readSchematic`](src/utils/schematic/reader.js#L273).

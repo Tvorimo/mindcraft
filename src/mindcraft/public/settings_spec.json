@@ -25,6 +25,56 @@
         "default": "offline",
         "options": ["offline", "microsoft"]
     },
+    "schematic_placement_mode": {
+        "type": "string",
+        "description": "Schematic placement mode. Destructive placement is unavailable in this release.",
+        "default": "delicate",
+        "options": ["delicate", "raise", "balanced", "destructive"]
+    },
+    "schematic_balanced_radius": {
+        "type": "number",
+        "description": "Balanced search radius, an integer from 0 to 16 inclusive.",
+        "default": 4,
+        "minimum": 0,
+        "maximum": 16,
+        "multipleOf": 1
+    },
+    "schematic_balanced_threshold": {
+        "type": "number",
+        "description": "Balanced strict obstruction count limit, an integer from 1 to 4097 inclusive.",
+        "default": 9,
+        "minimum": 1,
+        "maximum": 4097,
+        "multipleOf": 1
+    },
+    "schematic_balanced_strategy": {
+        "type": "string",
+        "description": "Balanced search strategy: all uses the full disk; stepped and bisect sample candidates.",
+        "default": "stepped",
+        "options": ["all", "stepped", "bisect"]
+    },
+    "schematic_balanced_step": {
+        "type": "number",
+        "description": "Balanced search step, an integer from 1 to 16 inclusive.",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 16,
+        "multipleOf": 1
+    },
+    "schematic_balanced_policy": {
+        "type": "string",
+        "description": "Balanced candidate selection: first_valid or exhaustive over generated candidates.",
+        "default": "first_valid",
+        "options": ["first_valid", "exhaustive"]
+    },
+    "schematic_balanced_bisect_depth": {
+        "type": "number",
+        "description": "Balanced bisect depth, an integer from 0 to 3 inclusive.",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 3,
+        "multipleOf": 1
+    },
     "base_profile": {
         "type": "string",
         "description": "Allowed values: survival, assistant, creative, god_mode. Each has fine tuned settings for different game modes.",
