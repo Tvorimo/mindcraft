@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/11_turn.mc26.1.schem",
+  "artifact": "11_turn.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "c5c777c73b1ef370237c5250b9b55d895ca5faa9c8333a0813116f27c365bd7e",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

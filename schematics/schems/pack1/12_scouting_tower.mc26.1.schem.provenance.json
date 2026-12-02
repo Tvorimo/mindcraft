@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/12_scouting_tower.mc26.1.schem",
+  "artifact": "12_scouting_tower.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "c9f0d50f96318113e68ce805dd2dad58f8ff93c9456a9230a06de3324364deee",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

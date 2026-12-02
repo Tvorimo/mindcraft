@@ -37,6 +37,9 @@ Do not connect this bot to public servers with coding enabled. This project allo
 
 3. Rename `keys.example.json` to `keys.json` and fill in your API keys (you only need one). The desired model is set in `andy.json` or other profiles. For other models refer to the table below.
 
+> [!WARNING]
+> Keep API keys private and never publish them. Bot histories and memory saved under `bots/<bot-name>/` may contain conversations; keep them private and do not publish them.
+
 4. In terminal/command prompt, run `npm install` from the installed directory
 
 5. Start a minecraft world and open it to LAN on localhost port `55916`
@@ -252,3 +255,9 @@ This work is published in the paper [Collaborating Action by Action: A Multi-age
 Thanks to everyone who has submitted issues on and off Github, made suggestions, and generally helped make this a better project.
 
 ![Contributors](https://contrib.rocks/image?repo=mindcraft-bots/mindcraft)
+
+## Schematic offline checks
+
+Node 22 recommended. Run `npm run test:schematic` in the clean disposable snapshot described in the [schematic guide](schematics/README.md) to recursively discover the offline schematic suite; it does not establish live-server behavior. For the pack1 audit, run `python3 schematics/tooling/audit_batch.py --pack pack1 --minecraft-version 1.21.4 --output-dir <new-output-directory>`. The `schematics/tooling/validation/pack1/batch_validation.json` and frozen symmetry and batch reports are historical snapshots, not freshly reproduced originals. See the [schematic operator and developer guide](schematics/README.md).
+
+Schematic implementation references: [`!buildSchematic`](src/agent/commands/actions.js#L523), [`!listSchematics`](src/agent/commands/queries.js#L232), and [`readSchematic`](src/utils/schematic/reader.js#L273).

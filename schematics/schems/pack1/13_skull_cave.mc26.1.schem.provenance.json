@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/13_skull_cave.mc26.1.schem",
+  "artifact": "13_skull_cave.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "7e5908de8db1aa06454a81e375e2eb5b8ce0a1ce4a8ebf5b572c8ea1ce089a08",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

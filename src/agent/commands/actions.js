@@ -3,7 +3,7 @@ import settings from '../settings.js';
 import convoManager from '../conversation.js';
 
 
-function runAsAction (actionFn, resume = false, timeout = -1) {
+function runAsAction (actionFn, resume = false, timeout = -1, interruptionResume = null) {
     let actionLabel = null;  // Will be set on first use
     
     const wrappedAction = async function (agent, ...args) {
@@ -13,16 +13,47 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             actionLabel = actionObj.name.substring(1); // Remove the ! prefix
         }
 
+        const resumeContext = interruptionResume?.createContext?.(agent, ...args);
+        const contextualArgs = resumeContext == null ? args : [...args, resumeContext];
+        const managedSession = interruptionResume
+            ? agent.actions.beginManagedResume?.(() => interruptionResume.cancel?.(agent, ...contextualArgs), `action:${actionLabel}`)
+            : null;
         const actionFnWithAgent = async () => {
-            await actionFn(agent, ...args);
+            if (interruptionResume?.run) await interruptionResume.run(agent, args, resumeContext);
+            else await actionFn(agent, ...args);
         };
-        const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
+        const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume, managedSession });
+        if (code_return.interrupted && !code_return.timedout && interruptionResume) {
+            const interruption = agent.actions.lastInterruption;
+            if (!managedSession?.cancelled && interruptionResume.shouldResume(agent, interruption, ...contextualArgs)) {
+                agent.actions.registerResume(`action:${actionLabel}`, actionFnWithAgent, {
+                    guard: () => interruptionResume.canResume(agent, ...contextualArgs),
+                    cancelOnSuccess: true,
+                    cancelOnReplacement: true,
+                    managedSession,
+                });
+            } else {
+                interruptionResume.cancel?.(agent, ...contextualArgs);
+                agent.actions.finishManagedResume?.(managedSession);
+            }
+        } else if (managedSession) {
+            if (!code_return.success || code_return.timedout) {
+                agent.actions.cancelManagedSession?.(managedSession);
+            } else {
+                agent.actions.finishManagedResume?.(managedSession);
+            }
+        }
         if (code_return.interrupted && !code_return.timedout)
             return;
         return code_return.message;
     }
 
     return wrappedAction;
+}
+
+function isSchematicCombatInterruption(interruption) {
+    return interruption?.interruptedLabel === 'action:buildSchematic'
+        && ['mode:self_preservation', 'mode:cowardice', 'mode:self_defense'].includes(interruption.byActionLabel);
 }
 
 export const actionsList = [
@@ -34,7 +65,7 @@ export const actionsList = [
         },
         perform: async function(agent, prompt) {
             // just ignore prompt - it is now in context in chat history
-            if (!settings.allow_insecure_coding) { 
+            if (!settings.allow_insecure_coding) {
                 agent.openChat('newAction is disabled. Enable with allow_insecure_coding=true in settings.js');
                 return "newAction not allowed! Code writing is disabled in settings. Notify the user.";
             }
@@ -486,6 +517,54 @@ export const actionsList = [
         params: {},
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);
+        })
+    },
+    {
+        name: '!buildSchematic',
+        description: 'Build a version-suffixed schematic by family name or by pack, group, and stable file ID. Family selectors choose the newest compatible compiled variant; an explicit versioned filename pins that variant. Numeric commands use pack:group:fileId and file IDs are explicit index mappings, not sorted filename positions. Use !listSchematics to inspect selectors. Supply all three coordinates or omit them for nearby placement. Optional mode and orientation parameters select delicate, balanced, or raise placement and an absolute world-cardinal rotation. Existing matching blocks are not implicitly reused under the default continuation-detection policy. Explicit continuation and destructive mode are unavailable. Creative mode is temporary and restored after the build.',
+        params: {
+            'filename': { type: 'string', description: 'A fileName or pack-qualified selector (the legacy parameter key remains filename). Indexed syntax is packN:<group>:<fileId>, e.g. pack1:2:1 selects group 2, fileId 1 through index.json. Group and fileId are independently normalized positive safe integers. Pack-qualified literal fileNames/stems and contained schematics-root-relative fileNames are also supported. A base .schem selects its highest known release variant not newer than the bot; an explicit .mc<version>.schem selects that exact compatible variant. Use !listSchematics to see versions and picks.' },
+            'x': { type: 'coordinate', description: 'Optional x coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
+            'y': { type: 'coordinate', description: 'Optional y coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
+            'z': { type: 'coordinate', description: 'Optional z coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
+            'mode': { type: 'placementMode', description: 'Optional quoted delicate, raise, balanced or destructive mode; null inherits settings. Destructive mode is unavailable.', optional: true, default: null },
+            'radius': { type: 'placementInteger', description: 'Optional balanced radius, integer 0–16; null uses settings.', optional: true, default: null },
+            'threshold': { type: 'placementInteger', description: 'Optional balanced strict obstruction threshold, integer 1–4097; null uses settings.', optional: true, default: null },
+            'orientation': { type: 'placementOrientation', description: 'Optional quoted absolute world-cardinal rotation north/east/south/west or n/e/s/w, case-insensitive; null defaults to north (authored axes). This does not detect an entrance or use bot yaw.', optional: true, default: null },
+            'strategy': { type: 'placementStrategy', description: 'Optional balanced search strategy: quoted exact lowercase all, stepped, or bisect; null uses settings.', optional: true, default: null },
+            'step': { type: 'placementInteger', description: 'Optional balanced search step, integer 1–16; null uses settings.', optional: true, default: null },
+            'policy': { type: 'placementPolicy', description: 'Optional balanced selection policy: quoted exact lowercase first_valid or exhaustive; null uses settings.', optional: true, default: null },
+            'bisectDepth': { type: 'placementInteger', description: 'Optional balanced bisect depth, integer 0–3; null uses settings.', optional: true, default: null }
+        },
+        perform: runAsAction(async (agent, filename, x, y, z, options) => {
+            await skills.buildSchematic(agent.bot, filename, x, y, z, options);
+        }, false, -1, {
+            run: (agent, [filename, x, y, z, options], session) => {
+                skills.setSchematicResumeSession?.(agent.bot, session);
+                if (agent.task?.task_type === 'schematic') agent.task.schematicBuildCompleted = false;
+                return skills.buildSchematic(agent.bot, filename, x, y, z, options).then(success => {
+                    if (agent.task?.task_type === 'schematic') agent.task.schematicBuildCompleted = success === true;
+                    return success;
+                });
+            },
+            shouldResume: (agent, interruption, _filename, _x, _y, _z, _options, session) =>
+                session?.context != null
+                && session.resumeEligible === true
+                && !session.cancelled
+                && isSchematicCombatInterruption(interruption),
+            canResume: (agent, _filename, _x, _y, _z, _options, session) =>
+                Boolean(session?.context && session.resumeEligible && !session.cancelled
+                    && session.isWorldValid?.(agent.bot)
+                    && isSchematicCombatInterruption(agent.actions.lastInterruption)),
+            cancel: (_agent, _filename, _x, _y, _z, _options, session) => {
+                if (session) {
+                    session.cancelled = true;
+                    session.resumeEligible = false;
+                    session.context = null;
+                }
+                _agent?.bot && skills.setSchematicResumeSession?.(_agent.bot, null);
+            },
+            createContext: () => ({ cancelled: false }),
         })
     },
     {

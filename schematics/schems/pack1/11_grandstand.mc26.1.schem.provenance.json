@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/11_grandstand.mc26.1.schem",
+  "artifact": "11_grandstand.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "956aa59c92488a75dcf77879b20cfa8ac5f4367930513865d993aa91ce2ba6ff",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

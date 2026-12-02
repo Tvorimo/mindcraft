@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/15_potion_factory.mc26.1.schem",
+  "artifact": "15_potion_factory.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "e5d872238abed2a0bd66930be4e1807cba8b42223f41d2cce2fc7f992e6b5045",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}

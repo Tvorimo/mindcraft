@@ -1,0 +1,9 @@
+{
+  "format": "historical-inventory-v1",
+  "artifactPath": "schematics/schems/pack1/04_pagoda.mc26.1.schem",
+  "artifact": "04_pagoda.mc26.1.schem",
+  "targetVersion": "26.1",
+  "sha256": "979c30ed434a7660c581377409530d4210ea26fc2e3fda95f89ffda3d7312791",
+  "inventorySha256": "815a8dc6780bf7bc1e11c7c5ea6b50409a5bb6a4b5e496117e418aae0f49b174",
+  "validation": "HISTORICAL_UNKNOWN"
+}
