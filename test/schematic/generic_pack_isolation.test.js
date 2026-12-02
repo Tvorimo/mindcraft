@@ -7,8 +7,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { syntheticSponge } from './synthetic_sponge.js';
 import { syntheticLock } from './audit_source_fixture.js';
+import { snapshotGitEnv, validationSnapshotTree } from './validation_snapshot.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const absent = ['.git', 'schematic-archive/pack1_originals', 'schematics/blueprints/pack1',
@@ -16,13 +16,14 @@ const absent = ['.git', 'schematic-archive/pack1_originals', 'schematics/bluepri
 
 // Support files are explicit; test files are discovered rather than enumerated.
 const support = ['audit_source_fixture.js', 'audit_source_manifest.json', 'commands-loader.js',
-  'provenance_fixture.js', 'start_notice_fixture.js', 'synthetic_sponge.js'];
+  'provenance_fixture.js', 'start_notice_fixture.js', 'synthetic_sponge.js', 'validation_snapshot.js'];
 
 function ignoredPaths(names) {
   // The isolated child contains only files the parent already filtered.
   if (!names.length || process.env.SCHEMATIC_GENERIC_ISOLATION === '1') return new Set();
+  validationSnapshotTree(root);
   const result = spawnSync('git', ['check-ignore', '--no-index', '-z', '--stdin'], {
-    cwd: root, input: `${names.join('\0')}\0`, encoding: 'utf8',
+    cwd: root, env: snapshotGitEnv(), input: `${names.join('\0')}\0`, encoding: 'utf8',
   });
   assert([0, 1].includes(result.status), result.stderr || result.error);
   return new Set(result.stdout.split('\0').filter(Boolean));
@@ -169,30 +170,30 @@ test('discovered screenshot test executes in an isolated child', { timeout: 3000
   assertChildPassed(child);
 });
 
-test('all generic schematic tests run in a source copy without real pack1 or Git', { timeout: 600000 }, t => {
+test('all generic schematic tests run in a source copy without real pack1 or Git', { timeout: 600000 }, async t => {
   if (process.env.SCHEMATIC_GENERIC_ISOLATION === '1') {
     for (const name of absent) assert.equal(existsSync(path.join(root, name)), false, name);
     assert(existsSync(path.join(root, 'test/schematic/screenshot_convert.test.js')), 'screenshot test missing from child');
     for (const pack of ['pack2', 'pack3']) assert(existsSync(path.join(root, 'schematics/schems', pack, 'fixture.mc1.21.4.schem')));
     return; // This is the child invocation of this same test, not an omitted test.
   }
+  const { syntheticSponge } = await import('./synthetic_sponge.js');
   const copy = mkdtempSync(path.join(os.tmpdir(), 'schematic-generic-isolation-'));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
-  // Inspect only HEAD source paths and the explicit generic test directory.
+  // Inspect only the disposable snapshot's indexed source paths and the explicit generic test directory.
   // Never traverse the checkout or read ignored, hidden, secret or symlink data.
-  const inventory = spawnSync('git', ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  const tree = validationSnapshotTree(root);
+  const inventory = spawnSync('git', ['ls-tree', '-r', '-z', '--name-only', tree], { cwd: root, env: snapshotGitEnv(), encoding: 'utf8' });
   assert.equal(inventory.status, 0, inventory.stderr || inventory.error);
-  const restoredSupport = ['USER_GUIDE.md', 'schematics/USER_GUIDE.md',
-    'schematics/screenshots/README.md', 'schematics/screenshots/USER_GUIDE.md',
-    'scripts/verify_patch.js'];
+  const restoredSupport = ['scripts/verify_patch.js'];
   const testCandidates = discoverSchematicFiles();
   const candidates = [...new Set([...inventory.stdout.split('\0').filter(Boolean), ...restoredSupport, ...testCandidates])]
     .filter(name => {
-      const allowed = ['README.md', 'USER_GUIDE.md', 'package.json', 'settings.js', 'test/run_schematic_tests.mjs',
-        'scripts/start_bots.sh', 'scripts/update_project.sh', 'scripts/verify_patch.js'].includes(name) ||
+      const allowed = ['README.md', 'package.json', 'settings.js', 'test/run_schematic_tests.mjs',
+        'scripts/verify_patch.js'].includes(name) ||
         /^(?:src\/|schematics\/|patches\/)/.test(name) || testCandidates.includes(name);
       const parts = name.split('/');
-      return allowed && name !== 'src/utils/keys.js' && !/\.log$/i.test(name) &&
+      return allowed && name !== 'src/utils/keys.js' && name !== 'schematics/tooling/compiler-image/Dockerfile' && !/\.log$/i.test(name) &&
         !/(?:^|\/)(?:ci|skins?|auth|diagnostics?|credentials?|secrets?|keys\.json)(?:\/|\.|$)/i.test(name) &&
         !parts.some(excludedPart);
     });

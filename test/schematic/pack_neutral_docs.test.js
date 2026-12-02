@@ -10,12 +10,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const read = name => readFile(path.join(root, name), 'utf8');
 const exists = name => access(path.join(root, name));
 
-// Root AGENTS.md guidance is PR3-owned and absent from the PR1 source tree.
-// Check the equivalent PR1-owned pack-neutral guidance instead.
-test('schematic guidance scopes reusable tooling and preserves evidence', async () => {
-  const guidance = await read('schematics/screenshots/USER_GUIDE.md');
-  for (const pattern of [/pack-neutral/i, /pack-specific evidence/i,
-    /illustrative/i, /symmetry configuration/i, /blueprint directory/i, /recursiv/i])
+test('operator guidance describes reusable blueprint tooling and evidence', async () => {
+  const guidance = await read('schematics/README.md');
+  for (const pattern of [/blueprint authoring/i, /pack-neutral audits/i,
+    /expected_counts/, /spot_checks/, /version-suffixed/i, /historical evidence/i])
     assert.match(guidance, pattern);
 });
 
@@ -59,7 +57,7 @@ test('live guides refer to actual generic tools and scoped evidence', async () =
   assert.match(validation, /batch_validation\.json[^\n]*historical, not a current batch run/i);
 });
 
-test('schematic suite recursively discovers scoped tests and prompts describe pack scope', async () => {
+test('schematic suite recursively discovers scoped tests and guides describe pack scope', async () => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'mindcraft-doc-discovery-'));
   try {
     await mkdir(path.join(temporary, 'pack2'));
@@ -74,14 +72,8 @@ test('schematic suite recursively discovers scoped tests and prompts describe pa
   const readme = await read('README.md');
   assert.match(readme, /Node 22 recommended/);
   assert.match(readme, /npm run test:schematic[^\n]*recursively/i);
-  for (const name of [
-    'schematics/screenshots/README.md',
-    'schematics/screenshots/USER_GUIDE.md',
-  ]) {
-    const prompt = await read(name);
-    assert.match(prompt, /pack1 examples.*illustrative/i);
-    assert.match(prompt, /pack-neutral/i);
-    assert.match(prompt, /audit_batch\.py --pack <packN>/);
-    assert.match(prompt, /recursive/i);
-  }
+  const guide = await read('schematics/README.md');
+  assert.match(guide, /pack-neutral audits/i);
+  assert.match(guide, /schematics\/blueprints\/<packN>/);
+  assert.match(guide, /historical evidence/i);
 });

@@ -5,17 +5,32 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { resolveSchematicPath } from '../../src/utils/schematic/paths.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const python = process.env.HISTORY_TEST_PYTHON || 'python3';
 const guides = [
-  'schematics/screenshots/README.md',
-  'schematics/screenshots/USER_GUIDE.md',
   'schematics/README.md',
 ];
 
-test('active generation templates name versioned outputs and require an explicit target', () => {
+function assertVersionedCommand(command) {
+  const version = String.raw`(<MC_VERSION>|\d+(?:\.\d+)+)`;
+  const output = new RegExp(String.raw`\.mc${version}\.schem(?:\s|$)`).exec(command);
+  const target = new RegExp(String.raw`--target-version\s+${version}(?:\s|$)`).exec(command);
+  assert(output && target, `missing versioned output or explicit target: ${command}`);
+  assert.equal(output[1], target[1], `output and target versions differ: ${command}`);
+}
+
+test('versioned command checks reject missing and mismatched versions', () => {
+  assertVersionedCommand('compile out.mc1.21.4.schem --target-version 1.21.4');
+  assertVersionedCommand('compile out.mc<MC_VERSION>.schem --target-version <MC_VERSION>');
+  for (const command of ['compile out.schem --target-version 1.21.4',
+    'compile out.mc1.21.4.schem', 'compile out.mc1.21.4.schem --target-version 1.20.4',
+    'compile out.mc<MC_VERSION>.schem --target-version 1.21.4']) {
+    assert.throws(() => assertVersionedCommand(command));
+  }
+});
+
+test('operator generation guidance names versioned outputs and requires an explicit target', () => {
   for (const file of guides) {
     const text = readFileSync(path.join(root, file), 'utf8');
     const outputs = [...text.matchAll(/schematics\/schems\/<packN>\/<(?:NN_building_slug|prefixed_slug)>[^`\s]*/g)].map(m => m[0]);
@@ -24,10 +39,10 @@ test('active generation templates name versioned outputs and require an explicit
     assert.match(text, /--target-version <MC_VERSION>/, file);
     assert.match(text, /provenance/i, file);
     assert.match(text, /unsuffixed/i, file);
-    for (const command of text.replaceAll('\\\n', ' ').split('\n').filter(line => /compile_blueprint\.py (?:compile|validate) /.test(line))) {
-      assert.match(command, /\.mc<MC_VERSION>\.schem/, `${file}: ${command}`);
-      assert.match(command, /--target-version <MC_VERSION>/, `${file}: ${command}`);
-    }
+    const commands = text.replaceAll('\\\n', ' ').split('\n').filter(line => /compile_blueprint\.py (?:compile|validate) /.test(line));
+    assert(commands.some(command => /compile_blueprint\.py compile /.test(command)), file);
+    assert(commands.some(command => /compile_blueprint\.py validate /.test(command)), file);
+    for (const command of commands) assertVersionedCommand(command);
   }
 });
 
@@ -45,6 +60,7 @@ test('compiler guide direct compile examples are versioned; conversion labels it
 });
 
 test('documented target compile validates, publishes sidecars and resolves without clobbering', async t => {
+  const { resolveSchematicPath } = await import('../../src/utils/schematic/paths.js');
   const dir = mkdtempSync(path.join(root, '.workflow-fixture-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'fixture.json');

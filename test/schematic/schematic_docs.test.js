@@ -11,25 +11,26 @@ function read(relativePath) {
   return readFile(path.join(root, relativePath), "utf8");
 }
 
+test("setup warns against publishing API keys and bot conversation history", async () => {
+  const readme = await read("README.md");
+  const setup = readme.split("## Install and Run")[1]?.split("# Configuration")[0];
+  assert.ok(setup, "missing installation instructions");
+  assert.match(setup, /\[!WARNING\][\s\S]*?API keys private and never publish them/i);
+  assert.match(setup, /Bot histories and memory saved under `bots\/<bot-name>\/` may contain conversations; keep them private and do not publish them/i);
+});
+
 test("schematic guide links and generated per-build selectors agree with structured mappings", async () => {
   const guide = await read("schematics/README.md");
   const rootReadme = await read("README.md");
-  const prompts = await Promise.all([
-    read("schematics/README.md"),
-    read("schematics/screenshots/README.md"),
-    read("schematics/screenshots/USER_GUIDE.md"),
-  ]);
   assert.match(rootReadme, /npm run test:schematic/);
-  assert.ok(prompts.every((prompt) => /packN.*group.*id|pack.*group.*id/i.test(prompt)));
-  assert.ok(prompts.every((prompt) => /trusted|sender/i.test(prompt)));
-  assert.ok(prompts.every((prompt) => /file id.*id.*file name.*file/is.test(prompt)));
+  assert.match(guide, /pack.*group.*id/i);
+  assert.match(guide, /trusted|sender/i);
+  assert.match(guide, /file id.*id.*file name.*file/is);
   for (const alias of ["schema", "schem", "scheme", "schematic"]) {
-    assert.ok(prompts.every((prompt) => new RegExp(`\\b${alias}\\b`, "i").test(prompt)), `missing ${alias} in active prompts`);
+    assert.ok(new RegExp(`\\b${alias}\\b`, "i").test(guide), `missing ${alias} in guide`);
   }
-  assert.match(prompts[1], /python3 schematics\/tooling\/audit_batch\.py --pack <packN>/);
-  assert.match(prompts[2], /npm run test:schematic/);
-  // The verbatim historical appendix records old paths, not current links.
-  const activeGuide = guide.split("## Historical appendix: original feature request 001")[0];
+  assert.match(guide, /npm run test:schematic/);
+  const activeGuide = guide;
   for (const [, target] of activeGuide.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
     // Pack-specific evidence links are checked by the relevant scoped suite.
     if (/^(?:[a-z]+:|#)/i.test(target) || /(?:^|\/)pack[1-9][0-9]*(?:_originals)?(?:\/|#|$)/i.test(target)) continue;
@@ -65,27 +66,15 @@ print(audit_batch.make_rows(audit, 'pack3')[0])
 test("active guide links use GitHub line anchors pointing to actual declarations", async () => {
   // FAQ, CI and script-guide changes are PR3/PR4-owned, not PR1 amendments.
   const guides = [
-    "README.md", "USER_GUIDE.md",
-    "schematics/README.md", "schematics/USER_GUIDE.md",
-    "schematics/screenshots/README.md", "schematics/screenshots/USER_GUIDE.md",
+    "README.md", "schematics/README.md",
     "schematics/tooling/BLUEPRINT_TOOLING.md", "schematics/tooling/SYMMETRY.md",
     "schematics/tooling/PACK_MECHANICS.md", "schematics/tooling/validation/README.md",
     "schematics/tooling/block_history/README.md",
   ];
-  const frozen = new Map([
-    ["schematics/README.md", "## Historical appendix: original feature request 001"],
-    ["schematics/screenshots/README.md", "Before using this prompt,"],
-    ["schematics/screenshots/USER_GUIDE.md", "This file is the reusable instruction body"],
-  ]);
   const anchors = new Set();
   for (const guide of guides) {
     let text = await read(guide);
-    if (frozen.has(guide)) {
-      const marker = frozen.get(guide), index = text.indexOf(marker);
-      assert.notEqual(index, -1, `missing historical boundary in ${guide}`);
-      text = text.slice(0, index);
-    }
-    // Fenced examples and preserved prompt bodies are not active Markdown links.
+    // Fenced examples are not active Markdown links.
     text = text.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\s*$/gm, "");
     for (const [, target] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
       if (/^(?:[a-z][a-z0-9+.-]*:|#)/i.test(target)) continue;

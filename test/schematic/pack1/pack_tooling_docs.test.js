@@ -36,7 +36,8 @@ test('documentation distinguishes current audits from unavailable historical ori
   const symmetry = await read('schematics/tooling/validation/pack1/symmetry_audit.md');
   const tooling = await read('schematics/tooling/SYMMETRY.md');
   const rootReadme = await read('README.md');
-  assert.match(guide, /original bytes and their old encoding are unavailable/i);
+  assert.match(guide, /30 retired original schematics are absent from the current tree but can be recovered from historical commit `b63cf70`/i);
+  assert.match(guide, /hashes were verified earlier/i);
   assert.match(guide, /60 current variant streams/i);
   assert.match(index, /immutable historical snapshots/i);
   assert.match(index, /not expected to equal a fresh audit/i);

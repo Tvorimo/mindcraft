@@ -33,3 +33,10 @@ src/mindcraft-py/__pycache__/
 # Python bytecode and caches
 __pycache__/
 *.py[cod]
+
+# Workspace-local development guidance and historical prompts (not runtime bot code)
+USER_GUIDE.md
+AGENTS.md
+openspec/
+/schematics/screenshots/README.md
+/schematics/tooling/prompts/

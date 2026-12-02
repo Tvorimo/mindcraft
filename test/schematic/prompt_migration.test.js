@@ -1,28 +1,37 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { snapshotGitEnv, validationSnapshotTree } from "./validation_snapshot.js";
 
-const hash = text => createHash("sha256").update(text).digest("hex");
-const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+const root = fileURLToPath(new URL("../../", import.meta.url));
 
-test("historical feature request is preserved byte-for-byte in the technical appendix", () => {
-  const text = read("schematics/README.md");
-  const marker = "## Historical appendix: original feature request 001\n";
-  const section = text.slice(text.indexOf(marker));
-  assert.ok(text.includes(marker));
-  const match = section.match(/\n````text\n([\s\S]*?)````\n/);
-  assert.ok(match);
-  assert.equal(hash(match[1]), "522a6cdc935ee036fe468e6029eff29ecd9d731349d11550852b38cf3cb06aeb");
+test("operator guide documents blueprint structure and interrupted-build limitations", () => {
+  const guide = readFileSync(new URL("../../schematics/README.md", import.meta.url), "utf8");
+  for (const pattern of [/layers\[y\]\[z\]\[x\]/, /expected_counts/, /spot_checks/,
+    /compile_blueprint\.py compile/, /compile_blueprint\.py validate/, /provenance sidecars/i,
+    /30 retired original schematics.*b63cf70/i, /hashes were verified earlier/i,
+    /not a fresh reproduction or proof of live placement/i, /schematic-starts/,
+    /explicit continuation and destructive placement are unavailable/i, /eligible combat interruptions/i])
+    assert.match(guide, pattern);
+  assert.doesNotMatch(guide, /You are an expert Node\.js and Mineflayer developer|Historical appendix: original feature request 001/);
 });
 
-test("both migrated image prompt payloads remain byte-for-byte unchanged", () => {
-  for (const [file, marker, expected] of [
-    ["schematics/screenshots/README.md", "Before using this prompt,", "10234aa807bfdecf04adc864018ea8b9ac01dd2eb425a263f34a7273dc183e9c"],
-    ["schematics/screenshots/USER_GUIDE.md", "This file is the reusable instruction body", "7f0d0f97ec42ee1342a2125a8673ab5589608f60cc27c1c0968564658d79c0d1"],
-  ]) {
-    const text = read(file), start = text.indexOf(marker);
-    assert.ok(start > 0, file);
-    assert.equal(hash(`${text.slice(0, text.indexOf("\n"))}\n\n${text.slice(start)}`), expected, file);
-  }
+test("local development helpers are ignored without hiding runtime or generated history", () => {
+  // The parent filters ignored files before creating the metadata-free fixture.
+  if (process.env.SCHEMATIC_GENERIC_ISOLATION === "1") return;
+  validationSnapshotTree(root);
+  const ignored = ["USER_GUIDE.md", "schematics/USER_GUIDE.md", "schematics/screenshots/USER_GUIDE.md",
+    "AGENTS.md", "nested/AGENTS.md", "openspec/config.yaml", "nested/openspec/config.yaml",
+    "schematics/screenshots/README.md", "schematics/tooling/prompts/001-example.md",
+    "schematics/tooling/block_history/.cache/example"];
+  const retained = ["src/agent/agent.js", "src/models/prompter.js",
+    "schematics/tooling/block_history/generated/index.json",
+    "schematics/tooling/block_history/generated/releases/1.21.json"];
+  const result = spawnSync("git", ["check-ignore", "--no-index", "-z", "--stdin"],
+    { cwd: root, env: snapshotGitEnv(), input: [...ignored, ...retained].join("\0") + "\0", encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(new Set(result.stdout.split("\0").filter(Boolean)), new Set(ignored));
 });

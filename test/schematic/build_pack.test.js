@@ -43,6 +43,21 @@ function build(dir, pack = 'pack2', version = '1.21.4') {
   return { summary, location, manifest: JSON.parse(readFileSync(path.join(location, 'manifest.json'))) };
 }
 
+test('unsupported container backend and image fail before creating build state', () => {
+  const dir = checkout();
+  try {
+    const args = ['build', '--pack', 'pack2', '--target-version', '1.21.4'];
+    for (const extra of [['--backend', 'container'], ['--backend', 'container', '--image', 'sha256:example'], ['--image', 'sha256:example']]) {
+      const result = run(dir, ...args, ...extra);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /unsupported/i);
+      assert.equal(existsSync(path.join(dir, '.schematic-builds')), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('isolated pack builds never reuse unknown runtimes and preserve unrelated data', () => {
   const dir = checkout();
   try {

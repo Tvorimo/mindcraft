@@ -5,8 +5,8 @@ import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-test('user guide grammar table examples and refusals use the production parsers', async () => {
-  const guide = await readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+test('operator guide grammar table examples and refusals use the production parsers', async () => {
+  const guide = await readFile(new URL('../../schematics/README.md', import.meta.url), 'utf8');
   const examples = [...guide.matchAll(/^\|[^\n]*\| `(Andy[^`]+)` \|$/gm)].map(match => match[1]);
   assert.equal(examples.length, 7);
   const script = `
