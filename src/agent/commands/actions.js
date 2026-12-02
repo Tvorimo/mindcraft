@@ -65,7 +65,7 @@ export const actionsList = [
         },
         perform: async function(agent, prompt) {
             // just ignore prompt - it is now in context in chat history
-            if (!settings.allow_insecure_coding) {
+            if (settings.allow_insecure_coding !== true) {
                 agent.openChat('newAction is disabled. Enable with allow_insecure_coding=true in settings.js');
                 return "newAction not allowed! Code writing is disabled in settings. Notify the user.";
             }
@@ -521,13 +521,13 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Build a version-suffixed schematic by family name or by pack, group, and stable file ID. Family selectors choose the newest compatible compiled variant; an explicit versioned filename pins that variant. Numeric commands use pack:group:fileId and file IDs are explicit index mappings, not sorted filename positions. Use !listSchematics to inspect selectors. Supply all three coordinates or omit them for nearby placement. Optional mode and orientation parameters select delicate, balanced, or raise placement and an absolute world-cardinal rotation. Existing matching blocks are not implicitly reused under the default continuation-detection policy. Explicit continuation and destructive mode are unavailable. Creative mode is temporary and restored after the build.',
+        description: 'Build a version-suffixed schematic by family name or by pack, group, and stable file ID. Family selectors choose the newest compatible compiled variant; an explicit versioned filename pins that variant. Numeric commands use pack:group:fileId and file IDs are explicit index mappings, not sorted filename positions. Use !listSchematics to inspect selectors. Supply all three coordinates or omit them for nearby placement. Optional mode and orientation parameters select delicate, balanced, or raise placement and an absolute world-cardinal rotation. Existing matching blocks are not implicitly reused under the default continuation-detection policy. Explicit continuation requires an authenticated, allowlisted human, fixed coordinates, delicate mode, and policy allow. Destructive mode requires authenticated allowlisted human public chat and disabled insecure coding. Creative mode is temporary and restored after the build.',
         params: {
             'filename': { type: 'string', description: 'A fileName or pack-qualified selector (the legacy parameter key remains filename). Indexed syntax is packN:<group>:<fileId>, e.g. pack1:2:1 selects group 2, fileId 1 through index.json. Group and fileId are independently normalized positive safe integers. Pack-qualified literal fileNames/stems and contained schematics-root-relative fileNames are also supported. A base .schem selects its highest known release variant not newer than the bot; an explicit .mc<version>.schem selects that exact compatible variant. Use !listSchematics to see versions and picks.' },
             'x': { type: 'coordinate', description: 'Optional x coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
             'y': { type: 'coordinate', description: 'Optional y coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
             'z': { type: 'coordinate', description: 'Optional z coordinate; provide x, y, and z together or omit all three.', optional: true, default: null, optionalGroup: 'coordinates' },
-            'mode': { type: 'placementMode', description: 'Optional quoted delicate, raise, balanced or destructive mode; null inherits settings. Destructive mode is unavailable.', optional: true, default: null },
+            'mode': { type: 'placementMode', description: 'Optional quoted delicate, raise, balanced or destructive mode; null inherits settings. Destructive requires an explicitly allowlisted human using authenticated public player chat; whispers do not authorize it.', optional: true, default: null },
             'radius': { type: 'placementInteger', description: 'Optional balanced radius, integer 0–16; null uses settings.', optional: true, default: null },
             'threshold': { type: 'placementInteger', description: 'Optional balanced strict obstruction threshold, integer 1–4097; null uses settings.', optional: true, default: null },
             'orientation': { type: 'placementOrientation', description: 'Optional quoted absolute world-cardinal rotation north/east/south/west or n/e/s/w, case-insensitive; null defaults to north (authored axes). This does not detect an entrance or use bot yaw.', optional: true, default: null },

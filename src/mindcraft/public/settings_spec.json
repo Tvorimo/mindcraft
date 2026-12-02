@@ -27,7 +27,7 @@
     },
     "schematic_placement_mode": {
         "type": "string",
-        "description": "Schematic placement mode. Destructive placement is unavailable in this release.",
+        "description": "Delicate (default, no clearing), raise (bounded dirt foundation), balanced, or destructive for explicitly listed humans via authenticated public Minecraft chat.",
         "default": "delicate",
         "options": ["delicate", "raise", "balanced", "destructive"]
     },
@@ -95,6 +95,11 @@
         "type": "array",
         "description": "List of agents to only chat with. If empty, the bot will chat publicly",
         "default": []
+    },
+    "schematic_continuation_policy": {
+        "type": "string",
+        "description": "ask permits native-confirmed offline fixed-origin continuation; authenticated ask remains fail-closed. allow permits authenticated continuation; offline allow execution is not yet available. deny refuses continuation; off disables continuation detection and uses legacy new-build behavior.",
+        "default": "ask"
     },
     "speak": {
         "type": "boolean",

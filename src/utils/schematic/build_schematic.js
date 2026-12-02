@@ -18,6 +18,7 @@ import {
   requireSchematicCells,
   withSchematicDestructionGuards,
 } from "./obstruction_policy.js";
+import { isReviewedDestructiveTerrain } from "./destructive_terrain_policy.js";
 import { resolveSchematicPath, conservativeBotVersion } from "./paths.js";
 import { schematicProvenance, provenanceAllowed } from "./provenance.js";
 import { getBotWorldGeneration, trackBotWorldLifecycle } from "./world_lifecycle.js";
@@ -33,6 +34,7 @@ import { assertBalancedTargets, balancedCandidateExtraReads } from "./balanced_p
 import { assertAuthorizedGameplaySupport, authorizedGameplayEdit } from "./authorized_gameplay_edit.js";
 import { planRaiseSchematicSite, revalidateRaiseSchematicSiteAtDispatch } from "./raise_site_planner.js";
 import { announceSchematicStart } from "./start_notice.js";
+import { takeDelicateMismatchObserver } from "./delicate_mismatch_hook.js";
 
 const require = createRequire(import.meta.url);
 const { Schematic } = require("prismarine-schematic");
@@ -147,7 +149,9 @@ async function placeRaisePlan(bot, plan, targets, Vec3Class, identity, lifecycle
 
 // Delicate never delegates to the legacy builder: that builder may dig or add
 // scaffolding. Every write is a confirmed, authorized placement into air.
-function inspectDelicateVolume(bot, build, Vec3Class) {
+class DelicateOccupiedMismatch extends Error {}
+
+function inspectDelicateVolume(bot, build, Vec3Class, classifyMismatch = false) {
   requireSchematicCells(build);
   if (build.cells.length + balancedCandidateExtraReads(build) > 250_000)
     throw new Error("Delicate site exceeds inspection budget");
@@ -160,10 +164,96 @@ function inspectDelicateVolume(bot, build, Vec3Class) {
     const expectedAir = isSchematicAirName(cell.name);
     const exact = !expectedAir && block.name === cell.name && block.stateId === cell.stateId
       && sameProperties(propertiesFor(block), cell.properties);
-    if (!air && !exact) throw new Error(`Delicate blocked by ${block.name} at ${p}; clear it manually or choose another site`);
+    if (!air && !exact) {
+      const message = `Delicate blocked by ${block.name} at ${p}; clear it manually or choose another site`;
+      if (!classifyMismatch) throw new Error(message);
+      let observed;
+      try { observed = createTrustedStateReader(bot).read(block); }
+      catch { throw new Error(message); }
+      const error = new DelicateOccupiedMismatch(message);
+      error.observed = { position: { x: p.x, y: p.y, z: p.z }, ...observed };
+      throw error;
+    }
     if (!expectedAir && air) targets.push(cell);
   }
   return targets;
+}
+
+// A snapshot is evidence for a future review, never an edit authorization.
+// Re-read all balanced evidence using the trusted state decoder, including the
+// numeric state IDs which balanced site's legacy equality does not compare.
+async function inspectMismatchEligibility(bot, build, Vec3Class, check, identity, continuationPolicy, metadata, initial) {
+  if (!isModernBuild(build)) throw new Error("Mismatch eligibility requires the verified modern plan");
+  assertAuthorizedGameplaySupport(bot, "dig");
+  assertAuthorizedGameplaySupport(bot, "place");
+  const qualification = block => isSchematicAttemptIdentityCurrent(bot, identity) && isReviewedDestructiveTerrain(bot, block);
+  const safety = await inspectBalancedResume(bot, build, Vec3Class, check, qualification);
+  const analysis = await analyzeContinuationAsync(bot, build, Vec3Class, check);
+  if (analysis.counts.unloaded || analysis.counts.blockEntities || (continuationPolicy !== "off" && analysis.counts.exact))
+    throw new Error("Mismatch site cannot satisfy continuation safety");
+  revalidateBalancedSite(bot, build, safety, Vec3Class, identity, qualification);
+  const reader = createTrustedStateReader(bot);
+  const deadline = performance.now() + 2_000;
+  let reads = 0, mismatches = 0;
+  const position = p => ({ x: p.x, y: p.y, z: p.z });
+  const properties = p => Object.fromEntries(Object.entries(p).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  const state = snapshot => {
+    check();
+    if (++reads > 250_000 || performance.now() > deadline) throw new Error("Mismatch inspection budget exceeded");
+    const p = position(snapshot.position);
+    const block = bot.blockAt(new Vec3Class(p.x, p.y, p.z));
+    const actual = reader.read(block);
+    const expected = reader.validate(snapshot.name, snapshot.stateId, snapshot.properties);
+    if (actual.name !== snapshot.name || actual.stateId !== snapshot.stateId
+        || !sameProperties(actual.properties, expected) || hasObservedBlockEntity(block)
+        || snapshot.attached !== "[null,null,null,null]" || block.diggable !== snapshot.diggable)
+      throw new Error("Mismatch site changed or contains unverifiable state");
+    return { position: p, name: actual.name, stateId: actual.stateId, properties: properties(actual.properties), diggable: snapshot.diggable };
+  };
+  const states = safety.states.map(state), support = safety.support.map(state), neighbors = safety.neighbors.map(state);
+  const cells = build.cells.map(cell => {
+    reader.validate(cell.name, cell.stateId, cell.properties);
+    return { position: position(cell.position), name: cell.name, stateId: cell.stateId, properties: properties(cell.properties) };
+  });
+  const initialState = states.find(item => item.position.x === initial.position.x && item.position.y === initial.position.y
+    && item.position.z === initial.position.z);
+  if (!initialState || initialState.name !== initial.name || initialState.stateId !== initial.stateId
+      || !sameProperties(initialState.properties, initial.properties))
+    throw new Error("Initial occupied mismatch changed");
+  const indexed = new Map(cells.map(cell => [`${cell.position.x},${cell.position.y},${cell.position.z}`, cell]));
+  const seen = new Set();
+  const plan = build.plan.map(entry => {
+    const key = `${entry.position.x},${entry.position.y},${entry.position.z}`, cell = indexed.get(key);
+    if (!cell || seen.has(key) || isSchematicAirName(cell.name) || entry.name !== cell.name || entry.stateId !== cell.stateId
+        || !sameProperties(entry.properties, cell.properties)) throw new Error("Mismatch plan does not match its volume");
+    seen.add(key);
+    return { ...cell, position: { ...cell.position }, properties: { ...cell.properties } };
+  });
+  if (plan.length !== cells.filter(cell => !isSchematicAirName(cell.name)).length) throw new Error("Incomplete mismatch plan");
+  for (let i = 0; i < cells.length; i++) {
+    const current = states[i], expected = cells[i];
+    if (!isSchematicAirName(current.name) && (current.name !== expected.name || current.stateId !== expected.stateId
+        || !sameProperties(current.properties, expected.properties))) {
+      const p = current.position, block = bot.blockAt(new Vec3Class(p.x, p.y, p.z));
+      check();
+      const live = reader.read(block);
+      if (live.name !== current.name || live.stateId !== current.stateId || !sameProperties(live.properties, current.properties)
+          || !isReviewedDestructiveTerrain(bot, block)) throw new Error("Mismatch is not reviewed destructive terrain");
+      mismatches++;
+    }
+  }
+  if (!mismatches) throw new Error("Occupied mismatch disappeared");
+  check();
+  revalidateBalancedSite(bot, build, safety, Vec3Class, identity, qualification);
+  check();
+  const sort = list => list.sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y || a.position.z - b.position.z);
+  const freeze = value => {
+    if (value && typeof value === "object") { for (const child of Object.values(value)) freeze(child); Object.freeze(value); }
+    return value;
+  };
+  return freeze({ kind: "delicate_occupied_mismatch", eligible: true, ...metadata,
+    dimensions: { ...build.dimensions }, bounds: { min: position(safety.box.min), max: position(safety.box.max) },
+    cells: sort(cells), plan, site: { states: sort(states), support: sort(support), neighbors: sort(neighbors) }, mismatchCount: mismatches });
 }
 
 async function placeDelicateTargets(bot, build, targets, safety, Vec3Class, identity, lifecycle, interrupted, recordPlacement, assertRecoveryWorld, editOutcome) {
@@ -210,7 +300,7 @@ async function placeDelicateTargets(bot, build, targets, safety, Vec3Class, iden
   }
 }
 
-function createPosition(bot, x, y, z, Vec3Class) {
+export function createPosition(bot, x, y, z, Vec3Class) {
   if ([x, y, z].every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate))) {
     return new Vec3Class(Math.floor(x), Math.floor(y), Math.floor(z));
   }
@@ -513,10 +603,23 @@ function boundedCleanup(cleanup, timeoutMs) {
 
 /** Build one supported schematic with bounded supply cleanup and guaranteed mode restoration. */
 export function buildSchematic(bot, fileName, x = null, y = null, z = null, dependencies = {}) {
-  return buildSchematicAttempt(bot, fileName, x, y, z, dependencies);
+  return buildSchematicAttempt(bot, fileName, x, y, z, dependencies, false, false);
 }
 
-async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
+// Only the explicit human continuation ingress calls this path. It never permits
+// destructive mode, site relocation, inferred coordinates, or managed recovery.
+export function continueSchematic(bot, fileName, x, y, z, dependencies = {}) {
+  return buildSchematicAttempt(bot, fileName, x, y, z, dependencies, false, true);
+}
+
+// Internal handoff only: the native human ingress must authorize before calling it.
+// The dependencies argument is an internal injection seam, never request data.
+export function buildTrustedDestructiveSchematic(bot, fileName, x = null, y = null, z = null, dependencies = {}) {
+  return buildSchematicAttempt(bot, fileName, x, y, z, dependencies, true);
+}
+
+async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies, trustedDestructive, continuation = false) {
+  const mismatchObserver = takeDelicateMismatchObserver(bot);
   const {
     resolvePath = resolveSchematicPath,
     fsAccess = access,
@@ -536,22 +639,64 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
     resumeSession,
     allowNonvalidatedSchematic = false,
     requireStrictSchematicValidation = false,
+    continuationGrant,
+    destructiveGrant,
   } = dependencies;
   const report = (message) => logSafely(writeLog, message);
 
   let placementOptions;
   let continuationPolicy;
-  const assertBuildPolicy = () => {
-    if (resolveContinuationPolicy(agentSettings) !== continuationPolicy)
-      throw new Error("Schematic continuation policy changed during build");
+  let continuationAuthorizationCurrent = () => false;
+  let destructiveAuthorizationCurrent = () => false;
+  const assertAuthorization = () => {
+    if (trustedDestructive && !destructiveAuthorizationCurrent())
+      throw new Error("Destructive schematic authorization or settings changed");
+  };
+  const assertContinuationAuthorization = () => {
+    if (continuation && (!["allow", "ask"].includes(resolveContinuationPolicy(agentSettings)) || !continuationAuthorizationCurrent()))
+      throw new Error("Continuation authorization or policy changed");
+    if (trustedDestructive) assertAuthorization();
   };
   try {
     continuationPolicy = resolveContinuationPolicy(agentSettings);
     placementOptions = validateResolvedPlacementOptions(Object.hasOwn(dependencies, 'placementOptions')
       ? dependencies.placementOptions : resolvePlacementOptions());
-    if (!["delicate", "balanced", "raise"].includes(placementOptions.mode))
+    if (continuation && !["allow", "ask"].includes(continuationPolicy))
+      throw new Error(`Explicit continuation is unavailable under policy ${continuationPolicy}`);
+    if (continuation && (![x, y, z].every(Number.isSafeInteger) || placementOptions.mode !== "delicate" || resumeSession))
+      throw new Error("Explicit continuation requires integer coordinates, delicate mode, and no recovery session");
+    if (continuation) {
+      if (!continuationGrant || (typeof continuationGrant !== "object" && typeof continuationGrant !== "function"))
+        throw new Error("Continuation requires authenticated human authorization");
+      // Lazy import avoids initializing the agent's circular dependency graph for
+      // ordinary builds. Only the agent owns the private grant registry.
+      let checkHumanContinuationGrant;
+      try { ({ checkHumanContinuationGrant } = await import("../../agent/agent.js")); }
+      catch { throw new Error("Continuation authorization verifier unavailable"); }
+      const check = claim => checkHumanContinuationGrant(continuationGrant, bot, fileName, x, y, z,
+        placementOptions, allowNonvalidatedSchematic, requireStrictSchematicValidation, claim);
+      if (!check(true)) throw new Error("Continuation requires current, unused authenticated human authorization");
+      continuationAuthorizationCurrent = () => check(false);
+      assertContinuationAuthorization();
+    }
+    if (trustedDestructive && placementOptions.mode !== "destructive")
+      throw new Error("Trusted destructive build requires destructive placement mode");
+    if (trustedDestructive) {
+      if (!destructiveGrant || (typeof destructiveGrant !== "object" && typeof destructiveGrant !== "function"))
+        throw new Error("Destructive mode requires authenticated human authorization");
+      let checkHumanDestructiveGrant;
+      try { ({ checkHumanDestructiveGrant } = await import("../../agent/agent.js")); }
+      catch { throw new Error("Destructive authorization verifier unavailable"); }
+      const check = claim => checkHumanDestructiveGrant(destructiveGrant, bot, fileName, x, y, z,
+        placementOptions, allowNonvalidatedSchematic, requireStrictSchematicValidation, claim);
+      if (!check(true)) throw new Error("Destructive mode requires current, unused authenticated human authorization");
+      destructiveAuthorizationCurrent = () => check(false);
+      assertAuthorization();
+    }
+    if (!trustedDestructive && !["delicate", "balanced", "raise"].includes(placementOptions.mode))
       throw new Error(`${placementOptions.mode} schematic mode is temporarily unavailable; no build was started`);
-
+    if (trustedDestructive && resumeSession?.context && !resumeSession.cancelled)
+      throw new Error("Destructive schematic recovery is unavailable; refusing ambiguous partial terrain resume");
     if (placementOptions.mode === "raise" && resumeSession?.context && !resumeSession.cancelled)
       throw new Error("Raise schematic auto-resume is unavailable; refusing ambiguous partial build");
     const savedOptions = resumeSession?.context?.placementOptions;
@@ -646,14 +791,30 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       }
     } else {
       const selection = await resolvePath(fileName, undefined, selectionOptions);
+      assertContinuationAuthorization();
       if (snapshotSelection && (!selection || typeof selection.path !== 'string' || !Buffer.isBuffer(selection.source))) throw new Error("Invalid schematic selection snapshot");
       resolvedPath = snapshotSelection ? selection.path : selection;
       if (snapshotSelection) source = Buffer.from(selection.source);
       else {
         await fsAccess(resolvedPath);
-          source = await fsReadFile(resolvedPath);
-        }
+        assertContinuationAuthorization();
+        source = await fsReadFile(resolvedPath);
+        assertContinuationAuthorization();
+      }
       const provenance = snapshotSelection ? selection.provenance : await schematicProvenance(resolvedPath, source);
+      assertContinuationAuthorization();
+      if (continuation) {
+        const { checkHumanContinuationSelection } = await import("../../agent/agent.js");
+        if (!checkHumanContinuationSelection(continuationGrant, { path: resolvedPath, source, provenance }))
+          throw new Error("Continuation source or provenance changed after approval");
+        assertContinuationAuthorization();
+      }
+      if (trustedDestructive) {
+        const { checkHumanDestructiveSelection } = await import("../../agent/agent.js");
+        if (!checkHumanDestructiveSelection(destructiveGrant, { path: resolvedPath, source, provenance }))
+          throw new Error("Destructive schematic source or provenance changed after approval");
+        assertAuthorization();
+      }
       if (!provenanceAllowed(provenance, { allowNonvalidatedSchematic, requireStrictSchematicValidation })) {
         throw new Error(`Validation status ${provenance.validationStatus}: ${provenance.reason ?? 'set allow_nonvalidated_schematic_builds=true to consent to NONVALIDATED output'}`);
       }
@@ -685,11 +846,13 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
   try {
     if (!isResume) {
       await validateSource(source, bot.version, bot.registry);
+      assertContinuationAuthorization();
       schematic = readSchematic
         ? await readSchematic(source, bot.version, undefined, bot.registry)
         : SchematicClass === Schematic
           ? await readProductionSchematic(source, bot.version, SchematicClass, bot.registry)
           : await SchematicClass.read(source, bot.version);
+      assertContinuationAuthorization();
       startPosition = createPosition(bot, x, y, z, Vec3Class);
     }
     // Preflight block support before changing the bot's game mode or inventory.
@@ -746,7 +909,9 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
     return false;
   }
   const attemptIdentity = captureSchematicAttemptIdentity(bot, lifecycle);
-  const clearingQualification = null;
+  const clearingQualification = trustedDestructive
+    ? block => isSchematicAttemptIdentityCurrent(bot, attemptIdentity) && isReviewedDestructiveTerrain(bot, block)
+    : null;
   if (!isSchematicAttemptIdentityCurrent(bot, invocationIdentity)) {
     lifecycle.release();
     report("Schematic build stopped because the bot world changed during preflight.");
@@ -774,6 +939,8 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
   let noEditsSuccess = false;
   let failed = false;
   let interruptedBuild = false;
+  let mismatchResult = null;
+  let cleanupFailed = false;
   // Do not advertise recovery while a legacy edit is unresolved or when an
   // interrupted dispatched edit has not reached its normal confirmation path.
   // A revoked, not-yet-dispatched private writer is safe to retry once its
@@ -794,10 +961,11 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
     let raisePlan, raiseTargets, raiseBounds;
     let delicateTargets, delicateSafety;
     const continuationCheck = () => {
-
+      if (trustedDestructive) assertAuthorization();
       if (bot.interrupt_code || build.isCancelled || resumeSession?.cancelled || !isSchematicAttemptIdentityCurrent(bot, attemptIdentity))
         throw Object.assign(new Error("Continuation inspection cancelled or world changed"), { code: "SCHEMATIC_CLEAR_CANCELLED" });
       if (resolveContinuationPolicy(agentSettings) !== continuationPolicy) throw new Error("Schematic continuation policy changed during preflight");
+      if (continuation && continuationAuthorizationCurrent() !== true) throw new Error("Continuation authorization changed");
     };
     const checkContinuationPolicy = () => {
       if (resolveContinuationPolicy(agentSettings) !== continuationPolicy)
@@ -808,20 +976,47 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       if (recovery?.preflightPassed && !canContinuePlan(bot, build, saved.originalStates, Vec3Class, recovery))
         throw new Error("World blocks changed during interrupted schematic recovery; refusing unsafe resume");
     };
+    let continuationSnapshot;
     if (isResume) {
       if (!canContinuePlan(bot, build, saved.originalStates, Vec3Class, recoveryRecords.get(resumeSession)))
         throw new Error("World blocks changed before interrupted schematic recovery; refusing unsafe resume");
+    } else if (continuation) {
+      continuationSnapshot = await analyzeContinuationAsync(bot, build, Vec3Class, continuationCheck);
+      const { exact, missing, conflicts, unloaded, blockEntities } = continuationSnapshot.counts;
+      report(`Continuation analysis: exact=${exact}, missing=${missing}, conflicts=${conflicts}, unknown=${unloaded}, block entities=${blockEntities}.`);
+      if (!exact || conflicts || unloaded || blockEntities) throw new Error("Continuation requires existing exact matches and no occupied mismatches, block entities, or unreadable cells");
     }
     if (placementOptions.mode === "delicate") {
       const check = () => {
         if (bot.interrupt_code || build.isCancelled || resumeSession?.cancelled || !isSchematicAttemptIdentityCurrent(bot, attemptIdentity))
           throw Object.assign(new Error("Delicate inspection cancelled or world changed"), { code: "SCHEMATIC_CLEAR_CANCELLED" });
-
+        if (continuation) continuationCheck();
         checkContinuationPolicy();
       };
       check();
       assertRecoveryWorld();
-      delicateTargets = inspectDelicateVolume(bot, build, Vec3Class);
+      try {
+        delicateTargets = inspectDelicateVolume(bot, build, Vec3Class, Boolean(mismatchObserver && !isResume && !continuation && !trustedDestructive));
+      } catch (error) {
+        if (error instanceof DelicateOccupiedMismatch && mismatchObserver && !isResume && !continuation && !trustedDestructive) {
+          // Only this specific initial refusal can trigger the advisory probe.
+          // Inspection failures never convert an unrelated build error into an offer.
+          const watch = watchNoOpWorld(bot);
+          try {
+            if (typeof fileName !== "string" || !Buffer.isBuffer(source) || typeof provenanceIdentity !== "string")
+              throw new Error("Mismatch selection identity unavailable");
+            const probeCheck = () => { check(); if (watch.changed()) throw new Error("World update observed during mismatch inspection"); };
+            mismatchResult = await inspectMismatchEligibility(bot, build, Vec3Class, probeCheck, attemptIdentity, continuationPolicy, {
+              selector: fileName, resolvedPath, sourceSha256: createHash("sha256").update(source).digest("hex"),
+              provenanceIdentity: provenanceIdentity ?? null, origin: { x: startPosition.x, y: startPosition.y, z: startPosition.z },
+              placementOptions: { ...placementOptions }, continuationPolicy,
+              world: { dimension: bot.game?.dimension, version: bot.version, generation: getBotWorldGeneration(bot) },
+            }, error.observed);
+          } catch { /* fail closed, preserving the original delicate refusal */ }
+          finally { watch.close(); }
+        }
+        throw error;
+      }
       assertBalancedTargets(bot, build);
       delicateSafety = await inspectBalancedResume(bot, build, Vec3Class, check);
       assertRecoveryWorld();
@@ -878,18 +1073,18 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       }
       report(`Raise site: origin ${startPosition.x},${startPosition.y},${startPosition.z}; dimension Y ${raiseBounds.minY}..${raiseBounds.maxY}; ${raisePlan.dirt.length} dirt and ${raiseTargets.length - raisePlan.dirt.length} volume placements.`);
     }
-    if (placementOptions.mode === "balanced") {
-
+    if (placementOptions.mode === "balanced" || trustedDestructive) {
+      if (trustedDestructive) requireSchematicCells(build);
       assertBalancedTargets(bot, build);
       const check = () => {
-
+        if (trustedDestructive) assertAuthorization();
         if (bot.interrupt_code || build.isCancelled || resumeSession?.cancelled || !isSchematicAttemptIdentityCurrent(bot, attemptIdentity)) {
           throw Object.assign(new Error("Balanced site inspection cancelled or world changed"), { code: "SCHEMATIC_CLEAR_CANCELLED" });
         }
         checkContinuationPolicy();
       };
       balancedCheck = check;
-      if (isResume) {
+      if (isResume || trustedDestructive) {
         assertRecoveryWorld();
         balancedSafety = await inspectBalancedResume(bot, build, Vec3Class, check, clearingQualification);
         assertRecoveryWorld();
@@ -920,12 +1115,12 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       build.beforeSchematicEdit = () => {
         check();
         assertRecoveryWorld();
-
+        if (trustedDestructive && normalizeGameMode(bot.game?.gameMode) !== "creative") throw new Error("Destructive schematic editing requires Creative mode");
         revalidateBalancedSite(bot, build, balancedSafety, Vec3Class, attemptIdentity, clearingQualification);
       };
       build.afterSchematicEdit = position => recordBalancedEdit(bot, balancedSafety, position, Vec3Class);
     }
-    if (!isResume && resumeSession && balancedSafety) {
+    if (!isResume && resumeSession && balancedSafety && !trustedDestructive) {
       const originalStates = balancedSafety?.states.map(item => ({ ...item, position: { ...item.position }, properties: { ...item.properties } }))
         ?? inspectBuildWorld(bot, build, Vec3Class);
       resumeSession.context = {
@@ -953,7 +1148,10 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       // final translated plan immediately before any mode or inventory changes.
       if (resolveContinuationPolicy(agentSettings) !== continuationPolicy)
         throw new Error("Schematic continuation policy changed during preflight");
-      if (continuationPolicy !== "off") {
+      if (continuation) {
+        const current = await analyzeContinuationAsync(bot, build, Vec3Class, continuationCheck);
+        if (JSON.stringify(current) !== JSON.stringify(continuationSnapshot)) throw new Error("Continuation site changed during preflight");
+      } else if (continuationPolicy !== "off") {
         await rejectImplicitContinuation(bot, build, Vec3Class, continuationPolicy, report, "selected site", continuationCheck);
       }
       continuationCheck();
@@ -1018,13 +1216,13 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
     } else {
       // Only actual edits need the native gameplay adapter. Reject unsupported
       // writes before changing mode or preparing inventory.
-      if (placementOptions.mode === "balanced" && build.cells.some(cell => !isSchematicAirName(cell.name)))
+      if (trustedDestructive || (placementOptions.mode === "balanced" && build.cells.some(cell => !isSchematicAirName(cell.name))))
         assertAuthorizedGameplaySupport(bot, "place");
-      if ((placementOptions.mode === "balanced") && preflightObstructions.length)
+      if ((trustedDestructive || placementOptions.mode === "balanced") && preflightObstructions.length)
         assertAuthorizedGameplaySupport(bot, "dig");
       const checkStartIdentity = () => {
         continuationCheck();
-
+        if (trustedDestructive) assertAuthorization();
         if (normalizeGameMode(bot.game?.gameMode || "survival") !== previousMode)
           throw new Error("Game mode changed before schematic start");
       };
@@ -1054,7 +1252,7 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       const needsEdits = raisePlan ? raiseTargets.length > 0
         : delicateSafety ? delicateTargets.length > 0 : verifyBuild(bot, build, Vec3Class).length > 0;
       if (!needsEdits) throw new Error("Schematic changed during no-op verification");
-      await announceSchematicStart(bot, startPosition, placementOptions.orientation, isResume, checkStartIdentity);
+      await announceSchematicStart(bot, startPosition, placementOptions.orientation, isResume || continuation, checkStartIdentity);
       checkBeforeStart();
       if (canManageUnstuck) {
         unstuckPauseStarted = true;
@@ -1073,11 +1271,11 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
         report(`Could not switch to Creative mode: ${describeError(error)}`);
       }
       continuationCheck();
-      if (!enteredCreative) {
+      if (!enteredCreative || (trustedDestructive && normalizeGameMode(bot.game?.gameMode) !== "creative")) {
         report("Schematic build requires Creative mode and permission to run /gamemode creative. Grant the bot operator permission (/op) or configure Creative mode.");
         failed = true;
       } else if (delicateSafety) {
-
+        if (continuation) continuationCheck();
         assertRecoveryWorld();
         revalidateBalancedSite(bot, build, delicateSafety, Vec3Class, attemptIdentity);
         inspectDelicateVolume(bot, build, Vec3Class);
@@ -1085,7 +1283,8 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
         await placeDelicateTargets(bot, build, delicateTargets, delicateSafety, Vec3Class, attemptIdentity, lifecycle,
           () => {
             checkContinuationPolicy();
-            return Boolean(bot.interrupt_code || resumeSession?.cancelled);
+            return Boolean(bot.interrupt_code || resumeSession?.cancelled || (continuation
+              && (!["allow", "ask"].includes(resolveContinuationPolicy(agentSettings)) || continuationAuthorizationCurrent() !== true)));
           }, recordPlacement, assertRecoveryWorld, outcome => editTracker.outcome(outcome));
         assertRecoveryWorld();
         const mismatches = verifyBuild(bot, build, Vec3Class);
@@ -1109,9 +1308,11 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
               attemptIdentity,
               clearingQualification,
             });
-          }, undefined, attemptIdentity, clearingQualification, true, undefined, editTracker, assertBuildPolicy);
+          }, undefined, attemptIdentity, clearingQualification, true, undefined, editTracker, assertAuthorization);
           continuationCheck();
-          if (clearing.cleared > 0) report(`Cleared ${clearing.cleared} allowlisted natural obstruction(s) inside the schematic volume.`);
+          if (clearing.cleared > 0) report(trustedDestructive
+            ? `Cleared ${clearing.cleared} reviewed obstruction(s) inside the schematic volume.`
+            : `Cleared ${clearing.cleared} allowlisted natural obstruction(s) inside the schematic volume.`);
         } catch (error) {
           report(error?.code === "SCHEMATIC_OBSTRUCTION"
             ? obstructionGuidance(error, build, bot)
@@ -1129,7 +1330,7 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
             return executeBuild(bot, build, {
               lifecycle,
               isInterrupted: () => {
-                assertBuildPolicy();
+                assertAuthorization();
                 checkContinuationPolicy();
                 if (!isSchematicAttemptIdentityCurrent(bot, attemptIdentity))
                   throw new Error("Schematic build world or lifecycle changed");
@@ -1143,7 +1344,7 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
             const actual = bot.blockAt(new Vec3Class(position.x, position.y, position.z));
             if (expected && !isSchematicAirName(expected.name) && actual?.name === expected.name
                 && actual.stateId === expected.stateId && sameProperties(propertiesFor(actual), expected.properties)) recordPlacement(position);
-          }, editTracker, assertBuildPolicy);
+          }, editTracker, assertAuthorization);
           continuationCheck();
           interruptedBuild ||= result?.status === "interrupted";
           if (result?.status !== "finished") {
@@ -1175,16 +1376,19 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
         supplyCleanup.cancel?.();
         const cleanupResult = await boundedCleanup(supplyCleanup, cleanupTimeoutMs);
         if (cleanupResult.timedOut) {
+          cleanupFailed = true;
           supplyCleanup.abort?.();
           report("Creative inventory cleanup timed out; supply was cancelled to prevent further inventory writes.");
           failed = true;
           success = false;
         } else if (cleanupResult.error) {
+          cleanupFailed = true;
           report(`Creative inventory cleanup failed: ${describeError(cleanupResult.error)}`);
           failed = true;
           success = false;
         }
       } catch (error) {
+        cleanupFailed = true;
         report(`Creative inventory cleanup failed: ${describeError(error)}`);
         failed = true;
         success = false;
@@ -1197,11 +1401,13 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
         // a timed-out Creative transition may be acknowledged by the server late.
         const restored = await changeGameMode(bot, previousMode, 800, { force: true });
         if (!restored) {
+          cleanupFailed = true;
           report(`Could not restore the previous game mode (${previousMode}).`);
           failed = true;
           success = false;
         }
       } catch (error) {
+        cleanupFailed = true;
         report(`Could not restore the previous game mode (${previousMode}): ${describeError(error)}`);
         failed = true;
         success = false;
@@ -1212,6 +1418,7 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       try {
         modes.unpause("unstuck");
       } catch (error) {
+        cleanupFailed = true;
         report(`Could not restore the unstuck mode state: ${describeError(error)}`);
         failed = true;
         success = false;
@@ -1233,8 +1440,8 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
     return true;
   }
   if (resumeSession) {
-
-    if (interruptedBuild && (editTracker.pending || editTracker.uncertain
+    if (trustedDestructive && interruptedBuild) report("Destructive schematic recovery is unavailable; refusing ambiguous partial terrain resume.");
+    if (!trustedDestructive && interruptedBuild && (editTracker.pending || editTracker.uncertain
         || (placementOptions.mode !== "delicate" && lifecycle.hasPending())))
       report("Schematic recovery unavailable: an interrupted edit or builder is unresolved.");
     const recovery = recoveryRecords.get(resumeSession);
@@ -1255,17 +1462,17 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       }
     }
     if (unattributedPlacements) {
-      const message = "Schematic recovery refused: prior placement updates cannot be attributed to this bot. Review the original source, origin, orientation and world manually; explicit continuation is unavailable. Policy ask has no approval flow; deny refuses continuation.";
+      const message = "Schematic recovery refused: prior placement updates cannot be attributed to this bot. Review the original source, origin, orientation and world manually; explicit authenticated continuation requires policy allow. Offline policy ask requires a new explicit request and confirmation; deny refuses continuation.";
       report(message);
       // Interrupted action output may be suppressed by the action manager.
       console.warn(message);
     }
     if (unsafeRecoveryWorld && !unattributedPlacements) {
-      const message = "Schematic recovery refused: clearing occurred or the original volume changed or cannot be verified; changes cannot be safely attributed. Review the original source, origin, orientation and world manually; explicit continuation is unavailable. Policy ask has no approval flow; deny refuses continuation.";
+      const message = "Schematic recovery refused: clearing occurred or the original volume changed or cannot be verified; changes cannot be safely attributed. Review the original source, origin, orientation and world manually; explicit authenticated continuation requires policy allow. Offline policy ask requires a new explicit request and confirmation; deny refuses continuation.";
       report(message);
       console.warn(message);
     }
-    if (placementOptions.mode !== "raise" && interruptedBuild && !failed && resumeSession.context?.originalStates != null && !resumeSession.cancelled
+    if (!trustedDestructive && placementOptions.mode !== "raise" && interruptedBuild && !failed && resumeSession.context?.originalStates != null && !resumeSession.cancelled
         && !editTracker.pending && !editTracker.uncertain
         && !unattributedPlacements && !unsafeRecoveryWorld
         && (placementOptions.mode === "delicate" || !lifecycle.hasPending())
@@ -1279,5 +1486,12 @@ async function buildSchematicAttempt(bot, fileName, x, y, z, dependencies) {
       resumeSession.context = null;
     }
   }
+  // Deliver only after all cleanup and recovery bookkeeping, never through
+  // public logs, return values, request dependencies, or a write callback.
+  try {
+    if (mismatchResult && !cleanupFailed && !bot.interrupt_code
+        && isSchematicAttemptIdentityCurrent(bot, invocationIdentity)
+        && resolveContinuationPolicy(agentSettings) === continuationPolicy) mismatchObserver(mismatchResult);
+  } catch { /* observer delivery must not change the public builder result */ }
   return false;
 }

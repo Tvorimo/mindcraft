@@ -877,17 +877,23 @@ test("dig acknowledgement correlates dispatched action and target, and rejects e
   }
 });
 
-test("sequence-only digging protocols fail closed before aim, authorization or dispatch; placement remains supported", async () => {
+test("sequence-only or unreviewed modern digging fails closed before aim, authorization or dispatch; placement remains supported", async () => {
   for (const version of ["1.19", "1.20.4", "1.21.4"]) {
     const f = fixture(["cobblestone"], 1, version);
     let aims = 0, authorizations = 0;
     f.dependencies.onAim = () => { aims++; };
     const position = new Vec3(0, 64, 0);
+    // The 1.21.4 fixture uses an EventEmitter, not the reviewed protocol Client.
+    // With modern protocol data, its runtime identity is rejected before the
+    // sequence-only guard; older data can reach the sequence-only guard instead.
+    const expected = version === "1.21.4"
+      ? /actual Mineflayer client from reviewed minecraft-protocol 1\.68\.0/i
+      : /sequence-only.*cannot distinguish/i;
     await assert.rejects(authorizedGameplayEdit(f.bot, {
       kind: "dig", block: f.bot.blockAt(position), target: position,
       identity: captureSchematicAttemptIdentity(f.bot),
       authorize() { authorizations++; }, assertCurrent() {},
-    }), /sequence-only.*cannot distinguish/i);
+    }), expected);
     assert.equal(aims, 0);
     assert.equal(authorizations, 0);
     assert.deepEqual(f.writes, []);

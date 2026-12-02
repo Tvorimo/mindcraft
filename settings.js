@@ -1,3 +1,5 @@
+import { DEFAULT_TRUSTED_COMMAND_SENDERS } from './src/utils/command_trust.js';
+
 const settings = {
     "minecraft_version": "auto", // or specific version like "1.21.6"
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
@@ -8,8 +10,8 @@ const settings = {
     "mindserver_port": 8080,
     "auto_open_ui": true, // opens UI in browser on startup
     
-    "schematic_placement_mode": "delicate", // default: no clearing; destructive is unavailable
-    "schematic_continuation_policy": "ask", // detect and refuse implicit continuation; explicit continuation is unavailable
+    "schematic_placement_mode": "delicate", // destructive requires trusted native chat; explicitly setting it also consents to scoped offline fixed-origin direct requests
+    "schematic_continuation_policy": "ask", // ask requires offline confirmation; allow permits scoped offline or authenticated continuation; deny refuses; off uses legacy new-build behavior
     "schematic_balanced_radius": 4, // integer 0-16
     "schematic_balanced_threshold": 9, // strict obstruction count limit, integer 1-4097
     "schematic_balanced_strategy": "stepped", // all (full disk), stepped or bisect (sampled)
@@ -37,6 +39,8 @@ const settings = {
     "load_memory": false, // load memory from previous session
     "init_message": "Respond with hello world and your name", // sends to all on spawn
     "only_chat_with": [], // users that the bots listen to and send general messages to. if empty it will chat publicly
+    "known_bot_peers": [], // reserved peer usernames are not command issuers
+    "trusted_command_senders": [...DEFAULT_TRUSTED_COMMAND_SENDERS], // explicitly allowlist authenticated identities; offline names can be spoofed
 
     "speak": false,
     // allows all bots to speak through text-to-speech. 
@@ -48,7 +52,7 @@ const settings = {
     "language": "en", // translate to/from this language. Supports these language names: https://cloud.google.com/translate/docs/languages
     "render_bot_view": false, // show bot's view in browser at localhost:3000, 3001...
 
-    "allow_insecure_coding": false, // allows newAction command and model can write/run code on your computer. enable at own risk
+    "allow_insecure_coding": false, // Operator opt-in only: permits generated code execution on this computer; ensure sender identities are authenticated and understand the risks.
     "allow_vision": false, // allows vision model to interpret screenshots as inputs
     "blocked_actions" : ["!checkBlueprint", "!checkBlueprintLevel", "!getBlueprint", "!getBlueprintLevel"] , // commands to disable and remove from docs. Ex: ["!setMode"]
     "code_timeout_mins": -1, // minutes code is allowed to run. -1 for no timeout

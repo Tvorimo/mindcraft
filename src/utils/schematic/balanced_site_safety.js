@@ -53,7 +53,7 @@ function foundation(bot, position, Vec3Class, beforeRead) {
 function equal(a, b) {
   const keys = Object.keys(a.properties).sort();
   const other = Object.keys(b.properties).sort();
-  return a.name === b.name && a.attached === b.attached && a.diggable === b.diggable && keys.length === other.length
+  return a.name === b.name && a.stateId === b.stateId && a.attached === b.attached && a.diggable === b.diggable && keys.length === other.length
     && keys.every((name, i) => name === other[i] && a.properties[name] === b.properties[name]);
 }
 

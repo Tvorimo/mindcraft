@@ -16,7 +16,11 @@ const absent = ['.git', 'schematic-archive/pack1_originals', 'schematics/bluepri
 
 // Support files are explicit; test files are discovered rather than enumerated.
 const support = ['audit_source_fixture.js', 'audit_source_manifest.json', 'commands-loader.js',
-  'provenance_fixture.js', 'start_notice_fixture.js', 'synthetic_sponge.js', 'validation_snapshot.js'];
+  'provenance_fixture.js', 'start_notice_fixture.js', 'synthetic_sponge.js', 'validation_snapshot.js',
+  'chat_provenance_offline_fixture.js', 'destructive_ingress_fixture.js',
+  'offline_socket_fixture.js', 'offline_socket_loader.js', 'routing_fixture.js',
+  'settings_preservation_loader.js', 'signed_chat_test_fixture.js', 'socket_trust_offline_fixture.js',
+  'native_offline_ingress_fixture.js', 'native_offline_ingress_loader.js'];
 
 function ignoredPaths(names) {
   // The isolated child contains only files the parent already filtered.
@@ -185,12 +189,12 @@ test('all generic schematic tests run in a source copy without real pack1 or Git
   const tree = validationSnapshotTree(root);
   const inventory = spawnSync('git', ['ls-tree', '-r', '-z', '--name-only', tree], { cwd: root, env: snapshotGitEnv(), encoding: 'utf8' });
   assert.equal(inventory.status, 0, inventory.stderr || inventory.error);
-  const restoredSupport = ['scripts/verify_patch.js'];
+  const restoredSupport = ['main.js', 'profiles/defaults/_default.json', 'scripts/verify_patch.js'];
   const testCandidates = discoverSchematicFiles();
   const candidates = [...new Set([...inventory.stdout.split('\0').filter(Boolean), ...restoredSupport, ...testCandidates])]
     .filter(name => {
       const allowed = ['README.md', 'package.json', 'settings.js', 'test/run_schematic_tests.mjs',
-        'scripts/verify_patch.js'].includes(name) ||
+        'main.js', 'profiles/defaults/_default.json', 'scripts/verify_patch.js'].includes(name) ||
         /^(?:src\/|schematics\/|patches\/)/.test(name) || testCandidates.includes(name);
       const parts = name.split('/');
       return allowed && name !== 'src/utils/keys.js' && name !== 'schematics/tooling/compiler-image/Dockerfile' && !/\.log$/i.test(name) &&

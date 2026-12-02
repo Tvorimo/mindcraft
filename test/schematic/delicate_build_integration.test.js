@@ -13,13 +13,14 @@ import { createModernBuild } from "../../src/utils/schematic/modern_build.js";
 import { provenanceFixtureDependencies } from "./provenance_fixture.js";
 import agentSettings from "../../src/agent/settings.js";
 import { captureStartNotice } from "./start_notice_fixture.js";
+import { registerDelicateMismatchObserver } from "../../src/utils/schematic/delicate_mismatch_hook.js";
+import { acquireBuildLifecycle } from "../../src/utils/schematic/run_build.js";
 
 const require = createRequire(import.meta.url);
 const Vec3 = require("vec3");
 const key = p => `${p.x},${p.y},${p.z}`;
 
-function fixture(names = ["stone", "stone"]) {
-  const version = "1.20.4";
+function fixture(names = ["stone", "stone"], version = "1.20.4") {
   const data = require("minecraft-data")(version);
   const registry = { ...data, dimensionsByName: { overworld: { minY: -64, height: 384 } } };
   const Block = require("prismarine-block")(version);
@@ -49,10 +50,10 @@ function fixture(names = ["stone", "stone"]) {
   });
   loadSchematicBuilder(bot);
   const palette = names.map(name => data.blocksByName[name].defaultState);
-  const schematic = { version: "1.20.4", size: new Vec3(names.length, 1, 1), offset: new Vec3(0, 0, 0), palette,
+  const schematic = { version, size: new Vec3(names.length, 1, 1), offset: new Vec3(0, 0, 0), palette,
     blocks: names.map((_, i) => i), getBlock: p => Block.fromStateId(palette[p.x], 0) };
   const dependencies = provenanceFixtureDependencies({
-    resolvePath: () => "/schematics/delicate.mc1.20.4.schem", fsAccess: () => {}, fsReadFile: () => Buffer.from("synthetic"),
+    resolvePath: () => `/schematics/delicate.mc${version}.schem`, fsAccess: () => {}, fsReadFile: () => Buffer.from("synthetic"),
     validateSource: () => {}, SchematicClass: { read: () => schematic },
     placementOptions: resolvePlacementOptions(),
     changeGameMode: async (_bot, mode) => { modes.push(mode); bot.game.gameMode = mode; await dependencies.onTransition?.(mode); return true; },
@@ -84,6 +85,105 @@ function fixture(names = ["stone", "stone"]) {
   return { bot, world, writes, modes, logs, slots, dependencies, schematic,
     run: () => buildSchematic(bot, "delicate.schem", 0, 64, 0, dependencies) };
 }
+
+test("initial delicate mismatch delivers a copied full advisory snapshot after lease release without edits", async () => {
+  const f = fixture(["stone", "air"], "1.18.2");
+  f.world.set("0,64,0", "dirt");
+  let result, released = false;
+  const revoke = registerDelicateMismatchObserver(f.bot, value => {
+    result = value;
+    const lease = acquireBuildLifecycle(f.bot);
+    released = Boolean(lease);
+    lease?.release();
+  });
+  assert.equal(await f.run(), false);
+  revoke();
+  assert.equal(released, true);
+  assert.equal(result?.eligible, true);
+  assert.equal(result.kind, "delicate_occupied_mismatch");
+  assert.equal(result.mismatchCount, 1);
+  assert.deepEqual(result.cells.map(cell => cell.name), ["stone", "air"]);
+  assert.deepEqual(result.plan.map(cell => cell.name), ["stone"]);
+  assert.equal(result.plan[0].stateId, f.bot.registry.blocksByName.stone.defaultState);
+  assert.deepEqual(result.site.states.map(cell => cell.name), ["dirt", "air"]);
+  assert.equal(result.site.states[0].stateId, f.bot.registry.blocksByName.dirt.defaultState);
+  assert.ok(result.site.support.length && result.site.neighbors.length);
+  assert.equal(result.bounds.max.x, 2);
+  assert.equal(Object.isFrozen(result.site.states[0].properties), true);
+  assert.throws(() => { result.site.states[0].stateId = -1; }, TypeError);
+  f.world.set("0,64,0", "stone");
+  assert.equal(result.site.states[0].name, "dirt");
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.modes, []);
+  assert.deepEqual(f.slots, []);
+});
+
+test("mismatch advisory fails closed on unreviewed, unreadable, occupied, or unsafe surrounding sites", async () => {
+  for (const scenario of ["unreviewed", "mixed", "unloaded", "entity", "foundation", "neighbor", "unsupported-protocol"]) {
+    const f = fixture(["stone", "stone"], scenario === "unsupported-protocol" ? "1.20.4" : "1.18.2");
+    f.world.set("0,64,0", scenario === "unreviewed" ? "grass_block" : "dirt");
+    if (scenario === "unloaded") f.world.set("1,64,0", null);
+    if (scenario === "mixed") f.world.set("1,64,0", "iron_block");
+    if (scenario === "foundation") f.world.set("1,63,0", "sand");
+    if (scenario === "neighbor") f.world.set("2,64,0", "water");
+    if (scenario === "entity") f.bot.entities.other = { position: new Vec3(1, 64, 0.5), width: 0.6, height: 1.8 };
+    let result;
+    registerDelicateMismatchObserver(f.bot, value => { result = value; });
+    assert.equal(await f.run(), false, scenario);
+    assert.equal(result, undefined, scenario);
+    assert.deepEqual(f.writes, [], scenario);
+    assert.deepEqual(f.modes, [], scenario);
+    assert.deepEqual(f.slots, [], scenario);
+  }
+});
+
+test("changed initial mismatch and observed world updates fail closed during advisory inspection", async () => {
+  for (const scenario of ["silent-change", "packet-update"]) {
+    const f = fixture(["stone", "stone"], "1.18.2");
+    f.world.set("0,64,0", "dirt");
+    const read = f.bot.blockAt;
+    let triggered = false, result;
+    f.bot.blockAt = position => {
+      if (!triggered && key(position) === "1,64,0") {
+        triggered = true;
+        if (scenario === "silent-change") f.world.set("0,64,0", "stone");
+        else f.bot._client.emit("block_change", { location: position, type: 0 });
+      }
+      return read(position);
+    };
+    registerDelicateMismatchObserver(f.bot, value => { result = value; });
+    assert.equal(await f.run(), false);
+    assert.equal(triggered, true);
+    assert.equal(result, undefined, scenario);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.modes, []);
+  }
+});
+
+test("matching cells are not silently promoted under the default continuation policy", async () => {
+  const f = fixture(["stone", "stone"], "1.18.2");
+  f.world.set("0,64,0", "dirt");
+  f.world.set("1,64,0", "stone");
+  let result;
+  registerDelicateMismatchObserver(f.bot, value => { result = value; });
+  assert.equal(await f.run(), false);
+  assert.equal(result, undefined);
+  assert.deepEqual(f.writes, []);
+});
+
+test("generic errors, revoked capabilities and subsequent attempts never produce mismatch callbacks", async () => {
+  const f = fixture();
+  let calls = 0;
+  f.world.set("0,64,0", null);
+  registerDelicateMismatchObserver(f.bot, () => { calls++; });
+  assert.equal(await f.run(), false);
+  f.world.set("0,64,0", "dirt");
+  assert.equal(await f.run(), false);
+  const revoke = registerDelicateMismatchObserver(f.bot, () => { calls++; });
+  revoke();
+  assert.equal(await f.run(), false);
+  assert.equal(calls, 0);
+});
 
 test("all-air no-op fails closed if any full-volume verification cannot read a cell", async () => {
   for (const [phase, failure] of [1, 2, 3].flatMap(phase =>

@@ -11,6 +11,14 @@ function read(relativePath) {
   return readFile(path.join(root, relativePath), "utf8");
 }
 
+test("modern protocol metadata documentation states its security limits", async () => {
+  const guide = await read("schematics/DESTRUCTIVE_JAVA_1_21_4.md");
+  const versionCheck = guide.split("\n\n").find((paragraph) => paragraph.includes("The new modern digging path"));
+  assert.ok(versionCheck, "missing modern protocol version check");
+  assert.match(versionCheck, /metadata check is a compatibility gate, not an integrity guarantee or a defense against compromised installed code/i);
+  assert.match(guide, /malicious offline server can spoof the acknowledgements, block updates and nonce replies/i);
+});
+
 test("setup warns against publishing API keys and bot conversation history", async () => {
   const readme = await read("README.md");
   const setup = readme.split("## Install and Run")[1]?.split("# Configuration")[0];

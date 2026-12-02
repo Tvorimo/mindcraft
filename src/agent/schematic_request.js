@@ -1,3 +1,6 @@
+import { executeCommand, commandExists } from './commands/index.js';
+import { resolveSchematicPath, conservativeBotVersion } from '../utils/schematic/paths.js';
+import settings from './settings.js';
 import { resolvePlacementOptions } from '../utils/schematic/placement_options.js';
 
 function escapeRegExp(value) {
@@ -350,6 +353,74 @@ export function parseAddressedChatCommand(message, agentName, knownBotPeers = []
     return { addressedTo: address.addressedTo, command: address.text.trim() };
 }
 
+/** Dispatch a recognized request through the existing command map and action lifecycle. */
+export async function dispatchAddressedSchematicRequest(agent, source, message, {
+    agentName = agent.name,
+    knownBotPeers = [],
+    trusted = false,
+    checkBuild = () => null,
+    executeBuild = executeCommand,
+    executeContinuation = null,
+} = {}) {
+    const request = parseAddressedSchematicRequest(message, agentName, knownBotPeers);
+    if (!request) return false;
+    if (request.addressedTo !== agentName) return true;
+
+    if (!trusted) {
+        await agent.routeResponse(source, 'Schematic build requests are restricted to configured trusted command senders.');
+        return true;
+    }
+    if (request.error) {
+        await agent.routeResponse(source, request.error);
+        return true;
+    }
+
+    if (agent.blocked_actions?.includes('!buildSchematic') || !commandExists('!buildSchematic')) {
+        await agent.routeResponse(source, '!buildSchematic is unavailable or blocked by this agent configuration.');
+        return true;
+    }
+
+    const override = request.placementOverrides;
+    const args = request.continuation ? [request.selector, ...request.coordinates, 'delicate', null, null, request.orientation ?? null]
+        : override ? [request.selector, null, null, null, override.mode ?? null, override.radius ?? null, override.threshold ?? null, override.orientation ?? null, override.strategy ?? null, override.step ?? null, override.policy ?? null, override.bisectDepth ?? null] : [request.selector];
+    const command = `!buildSchematic(${args.map(value => JSON.stringify(value)).join(', ')})`;
+    const refusal = checkBuild(command);
+    if (refusal) {
+        await agent.routeResponse(source, refusal);
+        return true;
+    }
+
+    try {
+        await resolveSchematicPath(request.selector, undefined, { version: conservativeBotVersion(agent.bot), allowNonvalidatedSchematic: settings.allow_nonvalidated_schematic_builds === true, requireStrictSchematicValidation: settings.require_strict_schematic_validation === true });
+    } catch (error) {
+        await agent.routeResponse(source, `Schematic selector ${request.selector} could not be resolved: ${error.message}`);
+        return true;
+    }
+
+    const changedRefusal = checkBuild(command);
+    if (changedRefusal) {
+        await agent.routeResponse(source, changedRefusal);
+        return true;
+    }
+
+    if (request.inertReplacementPhrase) {
+        await agent.routeResponse(source, 'The trailing phrase does not remove or replace the unfinished building. The schematic uses normal nearby placement and build safety checks.');
+    }
+    await agent.routeResponse(source, `*${source} requested a schematic build*`);
+    const finalRefusal = checkBuild(command);
+    if (finalRefusal) {
+        await agent.routeResponse(source, finalRefusal);
+        return true;
+    }
+    agent.self_prompter?.handleUserPromptedCmd(false, true);
+    const result = request.continuation
+        ? (executeContinuation ? await executeContinuation(agent, command, request) : 'Explicit continuation ingress is unavailable; no build was started.')
+        : await executeBuild(agent, command);
+    if (result) await agent.routeResponse(source, result);
+    return true;
+}
+
+/** Remove executable command tokens before sending bot output into shared/public chat. */
 export function redactCommandFragments(message) {
     return String(message).replace(/!(\w+)(?:\([^\r\n)]*(?:\)|$))?/g, '[command omitted]');
 }

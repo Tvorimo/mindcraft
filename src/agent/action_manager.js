@@ -1,4 +1,13 @@
+import {
+    cancelSchematicConsentTransition, claimSchematicConsentTransition,
+    finishSchematicConsentTransition, invalidatePendingSchematicConsent,
+    releaseSchematicConsentTransition, schematicConsentTransitionCurrent,
+    schematicInvalidatedInterruptPermit, schematicTransitionInterruptPermit,
+} from './schematic_consent_cancellation.js';
+
 export class ActionManager {
+    #startupGeneration = 0;
+
     constructor(agent) {
         this.agent = agent;
         this.executing = false;
@@ -24,11 +33,27 @@ export class ActionManager {
         if (resume) {
             return this._executeResume(actionLabel, actionFn, timeout);
         } else {
+            const generation = ++this.#startupGeneration;
             // A queued/active managed resume belongs to the interrupted action.
             // Do not let a replacement action invalidate the session it just started.
-            if (!String(actionLabel).startsWith('mode:')) this.cancelManagedResumeForReplacement(managedSession);
-            return this._executeAction(actionLabel, actionFn, timeout);
+            const replacement = !String(actionLabel).startsWith('mode:');
+            if (replacement) {
+                invalidatePendingSchematicConsent(this.agent);
+                if (generation === this.#startupGeneration)
+                    this.#cancelManagedResumeForReplacement(managedSession, () => generation === this.#startupGeneration);
+            }
+            return this.#executeAction(actionLabel, actionFn, timeout, generation, null, replacement);
         }
+    }
+
+    // The private approved-request owner uses this seam. A cancellation handle
+    // is not a builder grant and cannot authorize an edit on its own.
+    runSchematicConsentAction(handle, actionLabel, actionFn, guard, { timeout } = {}) {
+        if (typeof actionFn !== 'function' || typeof guard !== 'function'
+            || !claimSchematicConsentTransition(this.agent, handle)) {
+            return Promise.resolve({ success: false, message: null, interrupted: false, timedout: false });
+        }
+        return this.#executeAction(actionLabel, actionFn, timeout, ++this.#startupGeneration, { handle, guard });
     }
 
     beginManagedResume(onCancel, actionLabel = null) {
@@ -55,8 +80,15 @@ export class ActionManager {
     }
 
     cancelManagedResumeForReplacement(except = null) {
-        if (this.resume_options?.cancelOnReplacement) this.cancelResume();
-        for (const session of [...this.managedResumeSessions]) {
+        invalidatePendingSchematicConsent(this.agent);
+        this.#cancelManagedResumeForReplacement(except);
+    }
+
+    #cancelManagedResumeForReplacement(except = null, stillCurrent = () => true) {
+        const sessions = [...this.managedResumeSessions];
+        if (this.resume_options?.cancelOnReplacement) this.#cancelResume();
+        for (const session of sessions) {
+            if (!stillCurrent()) break;
             if (session !== except) this.cancelManagedSession(session);
         }
     }
@@ -87,19 +119,46 @@ export class ActionManager {
     }
 
     async stop() {
+        const generation = ++this.#startupGeneration;
+        invalidatePendingSchematicConsent(this.agent);
+        return await this.#stop(null, generation);
+    }
+
+    // Death is one lifecycle notification, not three successive invalidations:
+    // a cancelled owner's callback may synchronously register a newer scope.
+    async stopForDeath() {
+        const generation = ++this.#startupGeneration;
+        invalidatePendingSchematicConsent(this.agent);
+        if (generation === this.#startupGeneration) this.#cancelResume();
+        return await this.#stop(null, generation);
+    }
+
+    async #stop(transition = null, generation = null) {
         if (!this.executing) return;
         const timeout = setTimeout(() => {
             this.agent.cleanKill('Code execution refused stop after 10 seconds. Killing process.');
         }, 10000);
-        while (this.executing) {
-            this.agent.requestInterrupt();
-            console.log('waiting for code to finish executing...');
-            await new Promise(resolve => setTimeout(resolve, 300));
+        try {
+            while (this.executing) {
+                if (generation !== null && generation !== this.#startupGeneration) break;
+                if (transition && !schematicConsentTransitionCurrent(this.agent, transition.handle)) break;
+                const permit = transition ? schematicTransitionInterruptPermit(this.agent, transition.handle)
+                    : schematicInvalidatedInterruptPermit(this.agent);
+                this.agent.requestInterrupt(permit);
+                console.log('waiting for code to finish executing...');
+                await new Promise(resolve => setTimeout(resolve, 300));
+            }
+        } finally {
+            clearTimeout(timeout);
         }
-        clearTimeout(timeout);
     } 
 
     cancelResume() {
+        invalidatePendingSchematicConsent(this.agent);
+        this.#cancelResume();
+    }
+
+    #cancelResume() {
         const managedSession = this.resume_options?.managedSession;
         const onCancel = this.resume_options?.onCancel;
         this.resume_func = null;
@@ -129,12 +188,11 @@ export class ActionManager {
                 return { success: false, message: null, interrupted: false, timedout: false };
             }
             if (!new_resume) this.lastInterruption = null;
-            this.currentActionLabel = this.resume_name;
-            let res = await this._executeAction(this.resume_name, this.resume_func, timeout);
-            this.currentActionLabel = '';
-            if (this.resume_options) {
+            const options = this.resume_options;
+            let res = await this.#executeAction(this.resume_name, this.resume_func, timeout, ++this.#startupGeneration);
+            if (options && this.resume_options === options) {
                 if ((res.interrupted && this.resume_guard && !this.resume_guard())
-                    || (!res.interrupted && this.resume_options.cancelOnSuccess)) {
+                    || (res.success && !res.interrupted && options.cancelOnSuccess)) {
                     this.cancelResume();
                 }
             }
@@ -144,11 +202,24 @@ export class ActionManager {
         }
     }
 
-    async _executeAction(actionLabel, actionFn, timeout = 10) {
+    async #executeAction(actionLabel, actionFn, timeout = 10, generation, transition = null, alreadyInvalidated = false) {
         let TIMEOUT;
+        let started = false;
+        let entered = false;
         let releaseTransition = null;
         try {
             let interruption = null;
+            const current = () => generation === this.#startupGeneration
+                && (!transition || schematicConsentTransitionCurrent(this.agent, transition.handle));
+            if (!current()) {
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
+            if (transition) this.#cancelManagedResumeForReplacement(null, current);
+            if (!current()) {
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
             if (String(actionLabel).startsWith('mode:')) releaseTransition = this.reserveTransition();
             if (this.last_action_time > 0) {
                 let time_diff = Date.now() - this.last_action_time;
@@ -183,22 +254,55 @@ export class ActionManager {
                 };
             }
             this.lastInterruption = interruption;
-            await this.stop();
+            // Normal runAction has already invalidated consent for replacement;
+            // modes and resumes still invalidate before interrupting.
+            if (!transition && !alreadyInvalidated) invalidatePendingSchematicConsent(this.agent);
+            await this.#stop(transition, generation);
 
-            // clear bot logs and reset interrupt code
+            const startCurrent = current;
+            if (!startCurrent()) {
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                releaseTransition?.();
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
+            // Both log clearing and the scope guard can reenter cancellation.
             this.agent.clearBotLogs();
+            if (!startCurrent()) {
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                releaseTransition?.();
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
 
             this.executing = true;
             this.currentActionLabel = actionLabel;
             this.currentActionFn = actionFn;
+            started = true;
 
             // timeout in minutes
-            if (timeout > 0) {
-                TIMEOUT = this._startTimeout(timeout);
-            }
+            if (timeout > 0) TIMEOUT = this._startTimeout(timeout);
 
-            // start the action
+            // Revalidate immediately before entry, including after a reentrant guard.
+            let guardValid = true;
+            if (transition && startCurrent()) {
+                try { guardValid = transition.guard() === true; } catch { guardValid = false; }
+            }
+            if (!startCurrent() || !guardValid
+                || (transition && !finishSchematicConsentTransition(this.agent, transition.handle))) {
+                this.executing = false;
+                this.currentActionLabel = '';
+                this.currentActionFn = null;
+                started = false;
+                clearTimeout(TIMEOUT);
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                releaseTransition?.();
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
+            entered = true;
             await actionFn();
+
+            const consentCancelled = transition && !schematicConsentTransitionCurrent(this.agent, transition.handle);
+            // Disarm before cleanup emits idle or otherwise reenters the manager.
+            if (transition) releaseSchematicConsentTransition(this.agent, transition.handle);
 
             // mark action as finished + cleanup
             this.executing = false;
@@ -210,7 +314,7 @@ export class ActionManager {
 
             // get bot activity summary
             let output = this.getBotOutputSummary();
-            let interrupted = this.agent.bot.interrupt_code;
+            let interrupted = this.agent.bot.interrupt_code || !!consentCancelled;
             let timedout = this.timedout;
             this.agent.clearBotLogs();
 
@@ -220,19 +324,44 @@ export class ActionManager {
             }
 
             // return action status report
-            return { success: true, message: output, interrupted, timedout };
+            const result = { success: !consentCancelled, message: output, interrupted, timedout };
+            // Check live at the consumer, including replacements queued after
+            // idle but before the awaiting owner resumes.
+            if (transition) Object.defineProperty(result, 'superseded', {
+                get: () => generation !== this.#startupGeneration,
+            });
+            return result;
         } catch (err) {
+            if (!entered) {
+                if (started) {
+                    this.executing = false;
+                    this.currentActionLabel = '';
+                    this.currentActionFn = null;
+                    clearTimeout(TIMEOUT);
+                }
+                cancelSchematicConsentTransition(this.agent, transition?.handle);
+                releaseTransition?.();
+                console.error('Action startup failed:', err);
+                return { success: false, message: null, interrupted: false, timedout: false };
+            }
+            // The action has rejected; it is no longer in flight. Detach before
+            // resume cleanup or idle callbacks can start a replacement.
+            if (transition) releaseSchematicConsentTransition(this.agent, transition.handle);
             releaseTransition?.();
             releaseTransition = null;
             this.executing = false;
             this.currentActionLabel = '';
             this.currentActionFn = null;
             clearTimeout(TIMEOUT);
-            this.cancelResume();
+            // A failed older action must not cancel a newer startup or its scope.
+            if (generation === this.#startupGeneration) {
+                if (transition) this.#cancelResume();
+                else this.cancelResume();
+            }
             console.error("Code execution triggered catch:", err);
             // Log the full stack trace
             console.error(err.stack);
-            await this.stop();
+            if (generation === this.#startupGeneration) await this.#stop();
             err = err.toString();
 
             let message = this.getBotOutputSummary() +
@@ -246,6 +375,8 @@ export class ActionManager {
                 this.agent.bot.emit('idle');
             }
             return { success: false, message, interrupted, timedout: false };
+        } finally {
+            if (transition) releaseSchematicConsentTransition(this.agent, transition.handle);
         }
     }
 

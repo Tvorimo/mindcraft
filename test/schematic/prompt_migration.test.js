@@ -14,7 +14,7 @@ test("operator guide documents blueprint structure and interrupted-build limitat
     /compile_blueprint\.py compile/, /compile_blueprint\.py validate/, /provenance sidecars/i,
     /30 retired original schematics.*b63cf70/i, /hashes were verified earlier/i,
     /not a fresh reproduction or proof of live placement/i, /schematic-starts/,
-    /explicit continuation and destructive placement are unavailable/i, /eligible combat interruptions/i])
+    /native confirmation under `ask`/i, /collision follow-ups remain unavailable/i, /eligible combat interruptions/i])
     assert.match(guide, pattern);
   assert.doesNotMatch(guide, /You are an expert Node\.js and Mineflayer developer|Historical appendix: original feature request 001/);
 });

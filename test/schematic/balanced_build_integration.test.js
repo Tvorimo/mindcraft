@@ -529,6 +529,29 @@ test("changes after Creative transition abort without approving new blocks, supp
   }
 });
 
+test("state-ID-only changes in volume, support or neighbor abort before edits", async t => {
+  for (const changed of ["0,64,0", "0,63,0", "-1,64,0"]) {
+    await t.test(changed, async () => {
+      const f = fixture(["stone"], { radius: 0 });
+      const read = f.bot.blockAt.bind(f.bot);
+      let changedAfterCapture = false, observed = false;
+      f.bot.blockAt = position => {
+        const block = read(position);
+        if (changedAfterCapture && key(position) === changed) {
+          block.stateId++;
+          observed = true;
+        }
+        return block;
+      };
+      f.dependencies.onTransition = () => { changedAfterCapture = true; };
+      assert.equal(await f.run(), false, `${changed}: ${f.calls.logs.join("; ")}`);
+      assert.equal(observed, true, changed);
+      assert.deepEqual(f.calls.writes, [], changed);
+      assert.deepEqual(f.calls.modes, ["creative", "survival"], changed);
+    });
+  }
+});
+
 test("budget and cancellation abort without writes or Creative transition", async () => {
   const big = fixture(Array(160).fill("air"), { radius: 16 });
   assert.equal(await big.run(), true); // Actual reads, not a pessimistic full-search estimate.

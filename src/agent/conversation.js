@@ -44,7 +44,7 @@ class Conversation {
 const WAIT_TIME_START = 30000;
 class ConversationManager {
     constructor() {
-        this.convos = {};
+        this.convos = Object.create(null);
         this.activeConversation = null;
         this.awaiting_response = false;
         this.connection_timeout = null;
@@ -166,6 +166,11 @@ class ConversationManager {
     }
 
     async receiveFromBot(sender, received) {
+        // Socket labels are untrusted. Never let a reserved label enter history
+        // as a system/assistant role, including when the queue is ended directly.
+        if (typeof sender !== 'string' || !/^[A-Za-z0-9_]{1,16}$/.test(sender)
+            || sender === 'system' || sender === agent.name
+            || typeof received?.message !== 'string') return;
         const convo = this._getConvo(sender);
 
         if (convo.ignore_until_start && !received.start)
@@ -202,7 +207,8 @@ class ConversationManager {
     }
 
     isOtherAgent(name) {
-        return agent_names.some((n) => n === name);
+        return agent_names.some((n) => n === name)
+            || (settings.known_bot_peers || []).some((n) => n === name);
     }
 
     otherAgentInGame(name) {
@@ -332,7 +338,6 @@ function _handleFullInMessage(sender, received) {
     if (received.end) {
         convoManager.endConversation(sender);
         message = `Conversation with ${sender} ended with message: "${message}"`;
-        sender = 'system'; // bot will respond to system instead of the other bot
     }
     else if (received.start)
         agent.shut_up = false;

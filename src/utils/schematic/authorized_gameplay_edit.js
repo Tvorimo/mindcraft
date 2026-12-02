@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { getBotWorldGeneration } from "./world_lifecycle.js";
+import { hasObservedGameplayConnection } from "./observed_gameplay_connection.js";
 
 const require = createRequire(import.meta.url);
 const injectDigging = require("mineflayer/lib/plugins/digging.js");
@@ -8,8 +12,66 @@ const injectGenericPlace = require("mineflayer/lib/plugins/generic_place.js");
 const injectPlaceBlock = require("mineflayer/lib/plugins/place_block.js");
 const nativeVersion = require("mineflayer/package.json").version;
 const minecraftData = require("minecraft-data");
+const { simplify } = require("prismarine-nbt");
 const busy = new WeakSet();
+const nextSequence = new WeakMap();
 const apply = Reflect.apply;
+// Private adapter range, disjoint from the reviewed native plugins' zero / low
+// counters. Never reuse or wrap on a connection, including failed operations.
+function allocateSequence(client) {
+  const sequence = nextSequence.get(client) ?? 0x40000000;
+  if (sequence > 0x7fffffff) throw new Error("Authorized dig sequence range exhausted; reconnect required");
+  nextSequence.set(client, sequence + 1);
+  return sequence;
+}
+const sequenceAck = ["container", [{ name: "sequenceId", type: "varint" }]];
+function modernDig(bot) {
+  return bot.version === "1.21.4"
+    && JSON.stringify(minecraftData(bot.version)?.protocol?.play?.toClient?.types?.packet_acknowledge_player_digging) === JSON.stringify(sequenceAck);
+}
+// Identify the package that Mineflayer's loader actually loaded, not a possibly
+// different top-level installation. Custom clients and ambiguous metadata fail
+// closed; this is a compatibility check, not protection against hostile code.
+function reviewedProtocolClient(client) {
+  try {
+    const loaderPath = require.resolve("mineflayer/lib/loader.js");
+    require(loaderPath);
+    const loaderRequire = createRequire(loaderPath);
+    const protocolPath = loaderRequire.resolve("minecraft-protocol");
+    const matches = require.cache[loaderPath]?.children.filter(child => child.id === protocolPath) ?? [];
+    if (matches.length !== 1 || require.cache[protocolPath] !== matches[0]) return false;
+    const protocol = matches[0].exports;
+    if (typeof protocol?.Client !== "function" || Object.getPrototypeOf(client) !== protocol.Client.prototype) return false;
+
+    let dir = dirname(protocolPath);
+    while (!existsSync(join(dir, "package.json"))) {
+      const parent = dirname(dir);
+      if (parent === dir) return false;
+      dir = parent;
+    }
+    const manifest = join(dir, "package.json");
+    if (loaderRequire.resolve("minecraft-protocol/package.json") !== manifest) return false;
+    const text = readFileSync(manifest, "utf8");
+    const metadata = JSON.parse(text);
+    // JSON.parse accepts duplicate keys. Count decoded top-level keys so even
+    // escaped duplicate spellings cannot make the version ambiguous.
+    const tokens = /"(?:\\.|[^"\\])*"|[{}[\]:,]/g;
+    let depth = 0, match, names = 0, versions = 0;
+    while ((match = tokens.exec(text))) {
+      const token = match[0];
+      if (token === "{" || token === "[") depth++;
+      else if (token === "}" || token === "]") depth--;
+      else if (depth === 1 && token[0] === '"' && /^\s*:/.test(text.slice(tokens.lastIndex))) {
+        const key = JSON.parse(token);
+        if (key === "name") names++;
+        if (key === "version") versions++;
+      }
+    }
+    return names === 1 && versions === 1 && metadata.name === "minecraft-protocol" && metadata.version === "1.68.0";
+  } catch {
+    return false;
+  }
+}
 const key = p => `${p.x},${p.y},${p.z}`;
 const isPosition = p => p && [p.x, p.y, p.z].every(Number.isSafeInteger);
 const direction = face => face.y < 0 ? 0 : face.y > 0 ? 1 : face.z < 0 ? 2 : face.z > 0 ? 3 : face.x < 0 ? 4 : 5;
@@ -28,12 +90,23 @@ export function assertAuthorizedGameplaySupport(bot, kind) {
     throw new Error("Destructive final-write authorization requires reviewed Mineflayer 4.39.0 and modern section-long block updates / inside-block placement protocol support");
   }
   if (kind === "dig") {
+    // 1.19+ reuses this packet name for a sequence-only processing fence. Only
+    // exact 1.21.4 has the separately reviewed server read-back path;
+    // native digging and an uncorrelated block update alone prove no outcome.
     const ack = minecraftData(bot.version)?.protocol?.play?.toClient?.types?.packet_acknowledge_player_digging;
+    if (modernDig(bot)) {
+      if (!reviewedProtocolClient(bot._client)) {
+        throw new Error("Authorized modern digging requires the actual Mineflayer client from reviewed minecraft-protocol 1.68.0; missing, ambiguous, or incompatible runtime package");
+      }
+      if (hasObservedGameplayConnection(bot)
+          && JSON.stringify(minecraftData(bot.version)?.protocol?.play?.toServer?.types?.packet_chat_command)
+            === JSON.stringify(["container", [{ name: "command", type: "string" }]])) return;
+    }
     if (JSON.stringify(ack) !== JSON.stringify(["container", [
       { name: "location", type: "position" }, { name: "block", type: "varint" },
       { name: "status", type: "varint" }, { name: "successful", type: "bool" },
     ]])) {
-      throw new Error("Authorized digging requires detailed acknowledgement; sequence-only or unknown digging protocols cannot distinguish the outcome");
+      throw new Error("Authorized digging requires detailed acknowledgement or reviewed Java 1.21.4 observed-connection server read-back; sequence-only or unknown digging protocols alone cannot distinguish the outcome");
     }
   }
 }
@@ -72,6 +145,7 @@ export async function authorizedGameplayEdit(bot, {
   authorize();
   busy.add(bot);
   const client = bot._client;
+  const modern = kind === "dig" && modernDig(bot);
   const gameMode = bot.game?.gameMode;
   const events = new EventEmitter();
   let revoked = false;
@@ -80,7 +154,7 @@ export async function authorizedGameplayEdit(bot, {
   let completed = false;
   // Native promise settlement is deliberately not a confirmation transition.
   // Placement needs a one-shot ordered reply pair. Legacy digging consumes
-  // every detailed reply; sequence-only protocols are rejected before any write.
+  // every detailed reply; modern digging fences all writes before fresh reads.
   let confirmationState = "prepared";
   const digStatuses = new Set();
   // Detailed legacy acknowledgements have no request id. Consume every sent
@@ -90,6 +164,14 @@ export async function authorizedGameplayEdit(bot, {
   const pendingDigStatuses = [];
   let packetOrder = 0;
   let referenceOrder = null;
+  const ownedSequences = [];
+  let fenceSequence = null;
+  let targetRevision = 0;
+  let airOrder = null;
+  let pendingRead = null;
+  let readCount = 0;
+  let resolveProbe;
+  const probe = new Promise(resolve => { resolveProbe = resolve; });
   let fail;
   let confirm;
   const failure = new Promise((_, reject) => { fail = reject; });
@@ -102,6 +184,7 @@ export async function authorizedGameplayEdit(bot, {
       bot.emit("schematicEditAuthorization", {
         kind, position: targetKey, phase, message: error?.message,
         confirmationState, pendingDigStatuses: [...pendingDigStatuses], packetOrder, referenceOrder,
+        ownedSequences: [...ownedSequences], fenceSequence, targetRevision, airOrder,
         ...observation,
       });
     }
@@ -136,8 +219,30 @@ export async function authorizedGameplayEdit(bot, {
   const checkCurrent = () => {
     if (revoked) throw new Error("Destructive gameplay operation authorization was revoked");
     if (bot.game?.gameMode !== gameMode) throw new Error("Destructive gameplay operation game mode changed");
+    if (modern && !hasObservedGameplayConnection(bot, client)) throw new Error("Destructive dig observed server connection was lost");
     assertCurrent();
     if (revoked) throw new Error("Destructive gameplay operation authorization was revoked");
+  };
+  const requestRead = purpose => {
+    checkCurrent();
+    if (pendingRead || purpose === "air" && pendingDigStatuses.length) return;
+    if (++readCount > 8) throw new Error("Destructive dig authoritative read-back remained unstable");
+    const name = purpose === "probe" ? nativeBlock.name : "air";
+    if (!/^[a-z0-9_]+$/.test(name) || bot.registry?.blocksByStateId?.[nativeBlock.stateId]?.name !== nativeBlock.name) {
+      throw new Error("Invalid authoritative dig read-back block");
+    }
+    const nonce = `mindcraft-dig-${randomBytes(24).toString("hex")}`;
+    pendingRead = { purpose, nonce, revision: targetRevision, fence: fenceSequence, order: packetOrder };
+    confirmationState = purpose === "probe" ? "dig-awaiting-read-permission" : "dig-awaiting-authoritative-air-read";
+    const coordinates = targetKey.replaceAll(",", " ");
+    // Exact 1.21.4 unsigned-command packet: no signable message arguments. Do
+    // not use bot.chat's queue/splitting or any player/display ingress event.
+    // Both commands require vanilla permission level 2 and change no world data.
+    const command = `execute if loaded ${coordinates} if block ${coordinates} minecraft:${name} run tellraw @s ${JSON.stringify({ text: nonce })}`;
+    if (purpose === "probe") authorize();
+    checkCurrent();
+    client.write("chat_command", { command });
+    diagnostic(`dig-${purpose}-read-requested`);
   };
   const onGame = () => {
     try { checkCurrent(); } catch (error) { rejectOperation(error); }
@@ -152,8 +257,9 @@ export async function authorizedGameplayEdit(bot, {
             && bot.game?.gameMode === gameMode && bot._client === client && bot.world === identity.world
             && bot.game?.dimension === identity.dimension
             && getBotWorldGeneration(bot) === identity.worldGeneration
-            && !client.ended && !client.socket?.destroyed;
-        const prepared = packet;
+            && !client.ended && !client.socket?.destroyed
+            && (!modern || hasObservedGameplayConnection(bot, client));
+        const prepared = canAbort && modern ? { ...packet, sequence: allocateSequence(client) } : packet;
         const write = canAbort ? client.write : null;
         assertCurrent();
         if (canAbort) apply(write, client, [name, prepared]);
@@ -177,13 +283,21 @@ export async function authorizedGameplayEdit(bot, {
         if (packet.status === 2 && !digStatuses.has(0)) throw new Error("Native dig finish without an authorized start");
         digStatuses.add(packet.status);
         pendingDigStatuses.push(packet.status);
+        if (modern) {
+          packet = { ...packet, sequence: allocateSequence(client) };
+          ownedSequences.push(packet.sequence);
+          // A raced finish invalidates any earlier read-back, even if its reply
+          // is already queued. Only the latest dispatched action can fence it.
+          pendingRead = null;
+          fenceSequence = null;
+        }
         confirmationState = digConfirmationState();
       } else {
         if (confirmationState !== "prepared") throw new Error("Unexpected repeated native placement action");
         confirmationState = "place-awaiting-reference";
       }
       // Packet preparation and held-item inspection can invoke bot accessors;
-      // recheck the live policy and world once more at the transport boundary.
+      // recheck the live grant and world once more at the transport boundary.
       const write = client.write;
       checkCurrent();
       sent = true;
@@ -217,10 +331,31 @@ export async function authorizedGameplayEdit(bot, {
     confirm();
   };
   const observe = (position, stateId) => {
-    if (!sent || revoked || confirmed || !isPosition(position)) return;
+    if (!sent || revoked || !isPosition(position)) return;
+    if (confirmed) {
+      // Keep a modern proof valid through native/promise settlement, not merely
+      // until the echo listener returns. Back-to-back queued packets can still
+      // contradict the proof before the caller resumes.
+      if (modern && key(position) === targetKey
+          && bot.registry?.blocksByStateId?.[stateId]?.name !== "air") {
+        rejectOperation(new Error(`Server contradicted destructive dig target-air confirmation at ${targetKey}`));
+      }
+      return;
+    }
     try {
       checkCurrent();
       if (kind === "dig") {
+        if (modern && key(position) === targetKey) {
+          targetRevision++;
+          airOrder = bot.registry?.blocksByStateId?.[stateId]?.name === "air" ? packetOrder : null;
+          // Cache synchronization is not proof. A fresh server conditional must
+          // follow this revision; never retain a read-back across a later update.
+          if (pendingRead?.purpose === "air") {
+            pendingRead = null;
+            diagnostic("dig-stale-read-rejected");
+          }
+          if (fenceSequence !== null) requestRead("air");
+        }
         // Native digging tolerates non-air updates at start. Neither those nor
         // an uncorrelated air update establishes a successful dig acknowledgement.
         // In particular, unchanged pre-finish updates are not placement refusals.
@@ -252,6 +387,28 @@ export async function authorizedGameplayEdit(bot, {
     } catch (error) { rejectOperation(error); }
   };
   const onDigAck = packet => {
+    if (modern) {
+      packetOrder++;
+      if (!sent || revoked || confirmed) return;
+      try {
+        checkCurrent();
+        const index = ownedSequences.indexOf(packet.sequenceId);
+        if (!Number.isSafeInteger(packet.sequenceId) || index < 0) {
+          diagnostic("dig-unowned-sequence-ignored", undefined, { sequenceId: packet.sequenceId });
+          return;
+        }
+        // Vanilla acknowledges the maximum processed sequence per tick, not
+        // one reply per action. Only an exact owned value may retire its prefix.
+        ownedSequences.splice(0, index + 1);
+        pendingDigStatuses.splice(0, index + 1);
+        diagnostic("dig-owned-sequence-processed", undefined, { sequenceId: packet.sequenceId });
+        if (!pendingDigStatuses.length) {
+          fenceSequence = packet.sequenceId;
+          requestRead("air");
+        }
+      } catch (error) { rejectOperation(error); }
+      return;
+    }
     if (kind !== "dig" || !sent || revoked || confirmed || !isPosition(packet.location)
         || key(packet.location) !== targetKey || !digStatuses.has(packet.status)
         || typeof packet.successful !== "boolean" || !Number.isSafeInteger(packet.block)) return;
@@ -281,6 +438,44 @@ export async function authorizedGameplayEdit(bot, {
       acceptConfirmation();
       // This authoritative server reply can settle the private native waiter
       // even if no blockUpdate event was emitted. Never predict/mutate bot.world.
+      queueMicrotask(() => {
+        if (!revoked) events.emit(`blockUpdate:${nativeBlock.position}`, null, { type: 0 });
+      });
+    } catch (error) { rejectOperation(error); }
+  };
+  const onSystem = packet => {
+    packetOrder++;
+    if (!modern || revoked || confirmed || !pendingRead || packet.isActionBar !== false) return;
+    try {
+      // Only the raw server system-chat packet is admissible. Player chat,
+      // translated/display events, command feedback and embellished components
+      // cannot echo a guessed/replayed token into this state machine.
+      const content = simplify(packet.content);
+      const text = typeof content === "string" ? content
+        : content && Object.keys(content).length === 1 ? content.text : null;
+      if (text !== pendingRead.nonce) return;
+      checkCurrent();
+      const read = pendingRead;
+      pendingRead = null;
+      if (read.purpose === "probe") {
+        authorize();
+        diagnostic("dig-read-permission-and-start-state-confirmed");
+        resolveProbe();
+        return;
+      }
+      if (read.revision !== targetRevision || read.fence !== fenceSequence || pendingDigStatuses.length) {
+        diagnostic("dig-stale-read-rejected");
+        if (fenceSequence !== null) requestRead("air");
+        return;
+      }
+      if (airOrder === null || airOrder > read.order || read.order >= packetOrder
+          || bot.blockAt(nativeBlock.position)?.name !== "air") {
+        confirmationState = "dig-awaiting-server-air-update";
+        diagnostic("dig-read-awaiting-server-air-update");
+        return;
+      }
+      diagnostic("dig-authoritative-target-air-observed");
+      acceptConfirmation();
       queueMicrotask(() => {
         if (!revoked) events.emit(`blockUpdate:${nativeBlock.position}`, null, { type: 0 });
       });
@@ -320,6 +515,7 @@ export async function authorizedGameplayEdit(bot, {
   client.on("block_change", onSingle);
   client.on("multi_block_change", onMulti);
   client.on("acknowledge_player_digging", onDigAck);
+  if (modern) client.on("system_chat", onSystem);
   let native;
   let poll;
   let timer;
@@ -331,10 +527,18 @@ export async function authorizedGameplayEdit(bot, {
       injectGenericPlace(scope);
       injectPlaceBlock(scope);
     }
-    timer = setTimeout(() => rejectOperation(new Error(`Timed out awaiting server-observed ${kind} confirmation at ${targetKey}`)), timeoutMs);
+    timer = setTimeout(() => rejectOperation(new Error(`Timed out awaiting server-observed destructive ${kind} confirmation at ${targetKey}${modern
+      ? ` (${confirmationState}${!sent ? "; read-only server probe requires vanilla command permission level 2 and a matching starting material" : ""})`
+      : ""}`)), timeoutMs);
     poll = setInterval(() => {
       onGame();
     }, 25);
+    if (modern) {
+      requestRead("probe");
+      await Promise.race([probe, failure]);
+      checkCurrent();
+      authorize();
+    }
     native = Promise.resolve().then(() => {
       if (revoked) throw new Error("Destructive gameplay operation authorization was revoked");
       return kind === "dig" ? scope.dig(nativeBlock) : scope.placeBlock(nativeBlock, nativeFace);
@@ -345,6 +549,9 @@ export async function authorizedGameplayEdit(bot, {
     const result = await Promise.race([Promise.all([native, confirmation]), failure]);
     checkCurrent();
     if (!confirmed) throw new Error("Missing server-observed destructive edit confirmation");
+    if (modern && bot.blockAt(nativeBlock.position)?.name !== "air") {
+      throw new Error("Destructive dig confirmed target-air cache changed before settlement");
+    }
     completed = true;
     return result[0];
   } finally {
@@ -357,6 +564,7 @@ export async function authorizedGameplayEdit(bot, {
     client.removeListener("block_change", onSingle);
     client.removeListener("multi_block_change", onMulti);
     client.removeListener("acknowledge_player_digging", onDigAck);
+    if (modern) client.removeListener("system_chat", onSystem);
     bot.removeListener("game", onGame);
     for (const [event, listener] of forwarded) bot.removeListener(event, listener);
     // Observe rejection before aborting the native task.
@@ -371,7 +579,8 @@ export async function authorizedGameplayEdit(bot, {
     events.emit(`blockUpdate:${kind === "place" ? nativeBlock.position.plus(nativeFace) : nativeBlock.position}`, null, null);
     const settled = () => {
       events.removeAllListeners();
-      // An uncertain edit must not release ownership. An unconfirmed dispatched edit
+      // An uncertain edit must not release ownership, even on modern protocols
+      // with private sequences and read-back nonces. An unconfirmed dispatched edit
       // quarantines destructive operations on this bot; do not guess settlement.
       if (!sent || completed) busy.delete(bot);
     };

@@ -55,7 +55,8 @@ export function containsCommand(message) {
 export function commandExists(commandName) {
     if (!commandName.startsWith("!"))
         commandName = "!" + commandName;
-    return commandMap[commandName] !== undefined;
+    return commandMap[commandName] !== undefined
+        && (commandName !== '!newAction' || settings.allow_insecure_coding === true);
 }
 
 /**
@@ -307,7 +308,7 @@ export async function executeCommand(agent, message) {
                     const [filename, x, y, z, mode, radius, threshold, orientation, strategy, step, policy, bisectDepth] = args;
                     const options = resolvePlacementOptions(settings, { mode, radius, threshold, orientation, strategy, step, policy, bisectDepth });
                     if (options.mode === 'destructive')
-                        return 'Destructive schematic mode is unavailable; no build was started.';
+                        return 'Destructive schematic mode requires an explicitly listed human sender through authenticated public player chat; no build was started.';
                     args = [filename, x, y, z, options];
                 } catch (error) {
                     return `Error: ${error.message}. No schematic build was started.`;
@@ -335,6 +336,9 @@ export function getCommandDocs(agent) {
     Use the commands with the syntax: !commandName or !commandName("arg1", 1.2, ...) if the command takes arguments.\n
     Do not use codeblocks. Use double quotes for strings. Only use one command in each response, trailing commands and comments will be ignored.\n`;
     for (let command of commandList) {
+        if (command.name === '!newAction' && settings.allow_insecure_coding !== true) {
+            continue;
+        }
         if (agent.blocked_actions.includes(command.name)) {
             continue;
         }
