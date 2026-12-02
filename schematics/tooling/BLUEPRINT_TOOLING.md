@@ -61,7 +61,7 @@ Use `validate <blueprint> <schematic> [--target-version VERSION] [--allow-unveri
 ```sh
 python3 schematics/tooling/compile_blueprint.py compile schematics/blueprints/pack1/03_big_red_barn.json /tmp/barn.schem --convert-to 26.1 --allow-unverified
 # Produces /tmp/barn.mc26.1.nonvalidated.schem; base is untouched.
-schematics/tooling/compile_pack.sh pack1 26.1 --allow-unverified
+python3 schematics/tooling/compile_pack.py pack1 26.1 --allow-unverified
 ```
 
 Conversion uses only the reviewed directed graph in [the authored catalog](block_history.v1.json); registry additions/removals do not establish semantic equivalence. Both source and target states are checked against their own authenticated profiles, including complete property sets and DataVersions. Explicit bounded edges retain unmapped properties, reject missing value mappings, and detect cycles. The reviewed chain/iron-chain rename remains available in both directions for its bounded releases. An unchanged name with an incompatible state fails unless an independently reviewed same-name rule applies. Optional `stateTransforms` entries specify `block`, fully bounded `source` and `target` release/DataVersion ranges, and the same explicit `properties` rename/value maps used by alternatives. Overlapping rules are rejected, rules apply once, and transformed states are revalidated. No same-name rules are currently authored. In particular boolean wall sides cannot safely imply low versus tall. Additional transformations require independently reviewed evidence and tests, not inferred defaults.
@@ -88,33 +88,88 @@ Pack discovery is not restricted to pack1, but pack names must be a positive dec
 
 ## Pack validation and regeneration
 
-### Isolated native pack builds
+### Isolated pack builds and opt-in local container reuse
 
-List packs with `python3 schematics/tooling/build_pack.py list`. Build a pack
-with `python3 schematics/tooling/build_pack.py build --pack pack1 --target-version 1.21.4`.
-Pass `--allow-unverified` only for the explicit NONVALIDATED policy. Python
-with nbtlib and Node on PATH are required. The optional `--backend host` is
-native; `--backend container` and `--image` fail explicitly as unsupported.
+List packs and build a specific pack directly from the repository root:
 
-Host builds always rebuild because installed runtimes and transitive dependencies
-are not hermetically fingerprinted. The input key is diagnostic and manifests
-are not reusable. Results are retained under the ignored
-`.schematic-builds/<pack>/` directory, owned by the invoking user. Each build
-contains a private snapshot of source and compiler/history inputs, validated
-compiler output with provenance and report, a digest inventory, and a log.
-Provenance paths are relative to the snapshot; this does not publish to the
-selectable schematics tree. The wrapper checks original and snapshot input bytes
-before and after compilation, verifies outputs and sidecars, serializes builds
-per pack, and atomically publishes without replacement. Linux with `flock` and
-`renameat2` is required. The compiler enforces its own no-overwrite policy.
+```sh
+python3 schematics/tooling/build_pack.py list
+python3 schematics/tooling/build_pack.py build --pack pack1 --target-version 1.21.4
+```
 
-Use a trusted local user, workspace and kernel. This does not protect against
-hostile same-user changes, concurrent filesystem renames, edits reverted between
-checks, or mutable runtime files. Failed private stages are removed; successful
-builds and locks are never automatically pruned. Inspect and remove only your
-own retained builds explicitly when no build is running. A crash can leave a
-staging directory for manual inspection. Logs may contain sensitive information.
-Existing published schematics, audits and historical evidence are not modified.
+Add `--allow-unverified` for the compiler's explicit NONVALIDATED policy;
+otherwise the build is strict. See `python3 schematics/tooling/build_pack.py build --help`.
+Host builds need Python with nbtlib and Node on PATH as above; the container
+backend supplies its own compiler dependencies.
+
+The default `host` backend always rebuilds: installed runtimes and transitive
+dependencies are not hermetically fingerprinted. Its input key is diagnostic
+and its manifests are never reusable. If the container runtime is unavailable,
+use the default host backend explicitly; an opted-in container failure is an
+error, not a silent host fallback.
+
+For opt-in reuse, first provision the dedicated image separately. The recipe
+pins the reviewed Node base manifest and direct Python/numpy/nbtlib versions;
+the nbtlib wheel is SHA-256 verified. The final locally inspected image/config
+ID identifies all resulting layers, including transitive Debian packages and
+native libraries. It is not a promised registry digest. Provisioning needs
+network access for the pinned packages and requires the pinned base image to
+be present locally; obtain that base explicitly from a trusted source if needed.
+The Dockerfile is passed on standard input: no repository, credentials, or
+other build context is sent to Docker. Image build cache/layers remain in the
+daemon until explicitly removed by their owner.
+
+```sh
+IMAGE=$(docker --host unix:///var/run/docker.sock --config /nonexistent build --pull=false -q - < schematics/tooling/compiler-image/Dockerfile)
+docker --host unix:///var/run/docker.sock --config /nonexistent image inspect "$IMAGE" --format '{{.Id}}'
+python3 schematics/tooling/build_pack.py build --pack pack1 --target-version 1.21.4 --backend container --image "$IMAGE"
+```
+
+Use the full inspected `sha256:` image ID, not a mutable tag; the build never
+pulls or provisions images. Linux, a trusted local root Docker daemon reachable
+directly at the default Unix socket, a non-root invoking user, native matching
+image architecture, and identifiable CPU/kernel are required. Docker context,
+host and TLS overrides, remote or unidentifiable socket peers, and CPUs
+advertising a hypervisor are rejected. Some valid local configurations, such
+as rootless or forwarded Docker sockets, therefore cannot use this backend.
+Docker access itself grants powerful privileges: use only a daemon and image
+you trust. Each cold build runs one container, by immutable image ID, with no
+network, a sanitized environment, dropped capabilities, non-root UID, read-only
+root/input mounts and an isolated writable output mount. A failed run is not cached.
+
+The container key covers exact selected source names and bytes, compiler,
+history and generated registry inputs, wrapper/schema, build policy, image ID,
+and daemon, CPU, kernel and execution policy scope. A warm hit rechecks the
+complete receipt and file/directory inventory, digests, report and provenance,
+and rejects links, malformed data, missing or extra files. It checks source and
+runtime identities before and after verification. Cache snapshots are made
+read-only; edit the original blueprints, not a snapshot. Reverting an edit may
+reuse an earlier verified snapshot. These are **pack compilation results only**:
+CI, tests, audits and live worlds are never cached.
+
+Real container execution and cache reuse have not been verified by the focused
+offline tests. Validate them separately on an authorized, trusted local runtime.
+
+Results are retained under the ignored `.schematic-builds/<pack>/` directory,
+owned by the invoking user. Each new directory contains a private snapshot of
+source and compiler/history inputs, compiler output with provenance and report,
+a digest inventory, and a compiler log. Provenance paths are relative to that
+snapshot root; it is not a publication into the selectable schematics tree.
+The wrapper checks source names and bytes and relevant tool/history bytes both
+before and after compilation, checks the snapshot and generated sidecars, and
+fails on changes. It serializes builds per pack and atomically publishes a new
+directory without replacement; Linux with `flock` and `renameat2` is required.
+The compiler continues to enforce its own version and no-overwrite policy.
+Use a trusted local user, workspace, daemon and kernel: this is not protection
+against hostile same-user receipt forgery, concurrent filesystem renames, edits
+reverted between checks, malicious daemon/kernel behavior, or an untrusted image.
+Host mode additionally cannot protect against mutable runtime files.
+Failed private staging directories are removed; successful builds and lock files
+are never automatically pruned. Inspect and remove only your own retained
+builds explicitly when no build is running (make the selected read-only build
+directory writable first); never run a global Docker prune. Existing published schematics,
+audits, and historical evidence are not modified. A crash can leave a staging
+directory for manual inspection. Build logs can contain sensitive information.
 
 The batch audit requires an explicit pack, source-release target and a fresh output directory under `tmp/`; it never overwrites historical reports or logs. Pack1 is an example, not a default:
 

@@ -190,10 +190,10 @@ test('all generic schematic tests run in a source copy without real pack1 or Git
   const candidates = [...new Set([...inventory.stdout.split('\0').filter(Boolean), ...restoredSupport, ...testCandidates])]
     .filter(name => {
       const allowed = ['README.md', 'package.json', 'settings.js', 'test/run_schematic_tests.mjs',
-        'scripts/verify_patch.js'].includes(name) ||
+        'scripts/start_bots.sh', 'scripts/update_project.sh', 'scripts/verify_patch.js'].includes(name) ||
         /^(?:src\/|schematics\/|patches\/)/.test(name) || testCandidates.includes(name);
       const parts = name.split('/');
-      return allowed && name !== 'src/utils/keys.js' && name !== 'schematics/tooling/compiler-image/Dockerfile' && !/\.log$/i.test(name) &&
+      return allowed && name !== 'src/utils/keys.js' && !/\.log$/i.test(name) &&
         !/(?:^|\/)(?:ci|skins?|auth|diagnostics?|credentials?|secrets?|keys\.json)(?:\/|\.|$)/i.test(name) &&
         !parts.some(excludedPart);
     });

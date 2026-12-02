@@ -43,19 +43,99 @@ function build(dir, pack = 'pack2', version = '1.21.4') {
   return { summary, location, manifest: JSON.parse(readFileSync(path.join(location, 'manifest.json'))) };
 }
 
-test('unsupported container backend and image fail before creating build state', () => {
+test('backend arguments fail before any build state for CLI and direct calls', () => {
   const dir = checkout();
   try {
     const args = ['build', '--pack', 'pack2', '--target-version', '1.21.4'];
-    for (const extra of [['--backend', 'container'], ['--backend', 'container', '--image', 'sha256:example'], ['--image', 'sha256:example']]) {
+    for (const extra of [['--backend', 'invalid'], ['--image', 'sha256:example'], ['--image', ''], ['--backend', 'container', '--image', 'sha256:example']]) {
       const result = run(dir, ...args, ...extra);
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /unsupported/i);
       assert.equal(existsSync(path.join(dir, '.schematic-builds')), false);
     }
+    const script = `
+import sys
+from unittest.mock import patch
+sys.path.insert(0, 'schematics/tooling')
+import build_pack as bp
+for backend, image in [('invalid', None), ('', None), (None, None), ('host', 'sha256:example'), ('host', ''), ('container', 'sha256:example')]:
+    with patch.object(bp, 'safe_dir', side_effect=AssertionError('filesystem touched')), patch.object(bp.time, 'monotonic', side_effect=AssertionError('clock touched')):
+        try:
+            bp.build('pack2', '1.21.4', False, backend, image)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError((backend, image))
+`;
+    const result = spawnSync('python3', ['-B', '-c', script], { cwd: dir, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(path.join(dir, '.schematic-builds')), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('direct host build remains a non-reusable host build', () => {
+  const dir = checkout();
+  try {
+    const script = `import sys\nsys.path.insert(0, 'schematics/tooling')\nfrom build_pack import build\nbuild('pack2', '1.21.4', False, 'host')`;
+    const result = spawnSync('python3', ['-B', '-c', script], { cwd: dir, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.result, 'rebuilt');
+    assert.equal(summary.reuse, false);
+    assert.equal(JSON.parse(readFileSync(path.join(dir, summary.build, 'manifest.json'))).schema, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('direct container requests fail on runtime, execution and cache recheck errors without host fallback', () => {
+  const dir = checkout();
+  try {
+    const script = `
+import hashlib, json, sys
+from unittest.mock import patch
+sys.path.insert(0, 'schematics/tooling')
+import build_pack as bp
+image = 'sha256:' + 'a' * 64
+runtime = {'architecture': 'amd64'}
+def expect_failure(message):
+    try:
+        bp.build('pack2', '1.21.4', False, 'container', image)
+    except (ValueError, OSError) as error:
+        assert message in str(error), str(error)
+    else:
+        raise AssertionError('container failure was ignored')
+with patch.object(bp.subprocess, 'run', side_effect=AssertionError('host compiler invoked')):
+    for error in (ValueError('bad image'), OSError('engine unavailable')):
+        with patch.object(bp, 'container_runtime', side_effect=error):
+            expect_failure(str(error))
+    with patch.object(bp, 'container_runtime', return_value=None):
+        expect_failure('invalid container runtime identity')
+    with patch.object(bp, 'container_runtime', return_value=runtime), patch.object(bp, 'docker', side_effect=ValueError('container failed')):
+        expect_failure('container failed')
+    policy = {'pack': 'pack2', 'targetVersion': '1.21.4', 'allowUnverified': False}
+    digests = bp.inventory(bp.input_files('pack2'), bp.ROOT)
+    key = hashlib.sha256(json.dumps({'inputs': digests, 'policy': policy, 'runtime': runtime, 'schema': 2}, sort_keys=True).encode()).hexdigest()
+    (bp.ROOT / '.schematic-builds' / 'pack2' / (key + '-candidate')).mkdir()
+    with patch.object(bp, 'container_runtime', side_effect=[runtime, OSError('runtime recheck failed')]), patch.object(bp, 'verify_candidate'):
+        expect_failure('runtime recheck failed')
+`;
+    const result = spawnSync('python3', ['-B', '-c', script], { cwd: dir, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readdirSync(path.join(dir, '.schematic-builds/pack2')).filter(name => name.startsWith('.stage-')), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isolated build guide uses supported direct commands and reports container verification limits', () => {
+  const text = readFileSync(path.join(root, 'schematics/tooling/BLUEPRINT_TOOLING.md'), 'utf8');
+  assert.match(text, /python3 schematics\/tooling\/build_pack\.py list/);
+  assert.match(text, /python3 schematics\/tooling\/build_pack\.py build --pack pack1 --target-version 1\.21\.4 --backend container --image "\$IMAGE"/);
+  assert.match(text, /python3 schematics\/tooling\/compile_pack\.py pack1 26\.1 --allow-unverified/);
+  assert.doesNotMatch(text, /make schematics-(?:list|build)|task schematics:(?:list|build)|pack_cache_docker_integration|compile_pack\.sh/);
+  assert.match(text, /Real container execution and cache reuse have not been verified/);
 });
 
 test('isolated pack builds never reuse unknown runtimes and preserve unrelated data', () => {
