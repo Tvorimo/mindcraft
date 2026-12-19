@@ -136,3 +136,25 @@ configuration/registry foundation runner; the catalogue test is invoked
 directly with Node as shown above. The existing `npm test`,
 `npm run test:agent`, and `npm run test:all` commands remain unchanged. These
 focused tests require no Minecraft server or API key.
+
+## Diagnostic symmetry
+
+`analyzeSymmetry(schematic, { axis, plane, region, registry })` compares the
+stored voxel states across a selected X or Z mirror plane. `region` is an
+inclusive world-coordinate box (`{ min, max }`); omitted region/plane values use
+the full schematic bounds and that region's center. An explicit region must fit
+the schematic and be centered on the chosen plane. Every comparison uses the
+active canonical registry's state-aware reflection, including directional
+properties and coupled door hinges; unknown states or properties fail closed.
+The result bounds retained difference samples while reporting the complete
+mismatch count.
+
+This is a read-only diagnostic, not a symmetry acceptance rule: intentional or
+natural asymmetry is allowed. It reports stored schematic voxel geometry only;
+it cannot determine authorship or infer vanilla neighbor updates, support,
+physics, or live-world changes. Differences are not repair instructions and the
+module exposes no mutation or auto-fix path. If a separately authorized future
+workflow proposes a repair, its report must justify the source side and local
+region, state the reference-evidence status, enumerate exact old-to-new edits,
+and define safe thresholds before any mutation. Those requirements are not an
+approval flag or a claim that the source side is correct.
