@@ -17,6 +17,26 @@ The existing [`tmp/` ignore rule](../.gitignore) excludes the default directory
 from version control. Missing content is optional and does not cause a compiler
 or bundled assets to be installed.
 
+## Catalogue and safe selection
+
+The runtime catalogue scans versioned files in this shared layout:
+
+```text
+SCHEMATICS_DIR/<pack>/<schematic>/<exact-java-release>.schem
+SCHEMATICS_DIR/<pack>/<schematic>/<exact-java-release>.schematic
+```
+
+The release is an exact numeric Java release, not `latest`, a snapshot, or a
+protocol/format version. `.schem` selects Sponge and `.schematic` selects
+MCEdit; when both exist, callers must select the format explicitly. Selection
+requires the requested pack, schematic, and exact release and never falls back
+to another pack, format, or version. The catalogue rejects unsafe path
+segments and symlinks and confirms discovered paths remain canonical under the
+configured root. A missing directory or a directory with no compiled files
+returns an empty catalogue with a structured warning; it is not populated
+implicitly. Catalogue discovery does not inspect schematic bytes or replace
+the selected-format validation performed by the loader.
+
 Example configuration:
 
 ```js
@@ -40,9 +60,9 @@ hardcoded supported-version list.
 
 ## Prerequisites and checks
 
-The focused configuration/registry test uses only the built-in Node test
-runner and has no dependency-installation prerequisite. Use Node.js 18 or 20
-LTS as recommended by the project; the current test uses no application
+The focused configuration/registry and catalogue tests use only the built-in
+Node test runner and have no dependency-installation prerequisite. Use Node.js
+18 or 20 LTS as recommended by the project; these tests use no application
 dependencies. The bot itself still uses the dependencies declared in
 [`package.json`](../package.json), installed with `npm install` as described in
 the main README.
@@ -51,11 +71,14 @@ From the repository root:
 
 ```sh
 node --test test/schematic/config.test.mjs
+node --test test/schematic/catalog.test.mjs
 npm run test:schematic
 make help
 make test-schematic
 ```
 
-The existing `npm test`, `npm run test:agent`, and `npm run test:all` commands
-remain unchanged. The focused test is registered separately and requires no
-Minecraft server or API key.
+The existing `npm run test:schematic` and `make test-schematic` remain the
+configuration/registry foundation runner; the catalogue test is invoked
+directly with Node as shown above. The existing `npm test`,
+`npm run test:agent`, and `npm run test:all` commands remain unchanged. These
+focused tests require no Minecraft server or API key.

@@ -208,10 +208,12 @@ The runtime reads locally supplied compiled schematics; it does not include a
 pack or compiler. Set `schematics_dir` in [`settings.js`](settings.js), or set
 `SCHEMATICS_DIR` in the environment to override it. Without either setting,
 the runtime default is the ignored repository-local `tmp/schematics` directory.
-See [`docs/SCHEMATICS.md`](docs/SCHEMATICS.md) for path precedence, exact
-release/active-registry behavior, prerequisites, and the focused test command.
-Run `node --test test/schematic/config.test.mjs` or `make test-schematic` for
-the dependency-light foundation test.
+See [`docs/SCHEMATICS.md`](docs/SCHEMATICS.md) for path precedence, catalogue
+layout and safe selection, exact release/active-registry behavior, and
+prerequisites. Run `node --test test/schematic/config.test.mjs` or
+`make test-schematic` for the dependency-light configuration/registry
+foundation test; run `node --test test/schematic/catalog.test.mjs` for the
+catalogue/path-ingress test.
 
 None of the testing needs a model or an API key. There are two test suites, which say whether something is broken, and the challenges, which measure how well the bots get around, collect and fight.
 
