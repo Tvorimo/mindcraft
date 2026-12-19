@@ -139,6 +139,34 @@ those still need the configured Minecraft world. The nested synthetic tests
 require no Minecraft server or API key, and their pass does not replace or imply
 the live-world checks.
 
+## Ownership and aggregate acceptance
+
+The runtime owns schematic parsing, validation, planning, execution, recovery,
+agent integration, and their tests. Compiler tooling and block/palette history
+generators belong to the compiler owner; raw blueprint packs and compiled files
+are supplied externally through `SCHEMATICS_DIR` and are not tracked here. The
+ownership regression checks tracked path names only; it uses no hashes or fixed
+content totals and does not mistake the runtime agent's own history module for
+compiler history.
+
+`npm run test:ownership` checks the repository ownership boundary and verifies
+that each existing aggregate npm runner includes the complete
+`test/schematic/*.test.mjs` glob. `npm run test:all` runs unit and schematic
+regressions before the existing live-agent runner. Record the actual command
+results, prerequisite blockers, and scoped Git status for the runtime acceptance
+review; do not infer live placement, physics, visual fidelity, or complete
+filesystem isolation from offline tests.
+
+### Checkpoint 3 verification record
+
+- `make help` — passed; confirmed the existing GNU Make targets and did not add a Makefile.
+- `npm run test:ownership` — passed (both ownership and aggregate-selector checks).
+- `npm run test:schematic` — passed (75 tests, 0 failures), including the new ownership tests.
+- `npm run test:all` — timed out after 150 seconds (exit 124) while `tests/unit/sessions.test.js` waited for its Socket.IO connection to `localhost:8141`. No listener was present, and a direct localhost connection was refused; the reason no listener was present was not established. The run did not reach `node tests/agent/run.js`, so it provides no live-agent result.
+- Scoped pre-review Git status on `feature/schematic-runtime`: modified `docs/SCHEMATICS.md`, `package.json`, pre-existing `settings.js` WIP; untracked `test/schematic/ownership.test.mjs`. No OpenSpec or `AGENTS.md` paths were included in the source scope.
+
+This offline evidence does not establish live-server placement, physics, visual fidelity, or complete filesystem isolation. Aggregate acceptance is blocked pending an environment where the existing session socket test can connect; Checkpoint 3 remains open for review.
+
 ## Diagnostic symmetry
 
 `analyzeSymmetry(schematic, { axis, plane, region, registry })` compares the
