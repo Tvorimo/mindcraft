@@ -35,7 +35,25 @@ segments and symlinks and confirms discovered paths remain canonical under the
 configured root. A missing directory or a directory with no compiled files
 returns an empty catalogue with a structured warning; it is not populated
 implicitly. Catalogue discovery does not inspect schematic bytes or replace
-the selected-format validation performed by the loader.
+ the selected-format validation performed by the loader.
+
+## NBT wire boundary
+
+NBT input is copied into bounded private bytes before inspection or decoding.
+Select exactly one wire encoding (`big`, `little`, or `littleVarint`); decoding
+never retries another encoding. The default ceilings are 32 MiB of input or
+inflated gzip output, depth 128, one million work visits, and one million
+aggregate array elements. Shared-memory input, nested gzip, `__proto__` compound
+members, malformed wire data, and trailing document bytes are rejected before
+the isolated typed tree is returned. Decoding does not trust or permissively
+reparse failed input.
+
+These byte, depth, and work bounds are structural limits, not a wall-clock
+deadline. Gzip uses Node's bounded gunzip behavior, but the runtime does not claim
+strict validation of every gzip framing detail. Security checks apply at
+untrusted file/path/archive ingress; the runtime does not add archive ingestion
+solely to expose a Zip-Slip check. NBT decoding itself accepts bytes, not archive
+entries or paths.
 
 Example configuration:
 
@@ -72,6 +90,7 @@ From the repository root:
 ```sh
 node --test test/schematic/config.test.mjs
 node --test test/schematic/catalog.test.mjs
+node --test test/schematic/nbt.test.mjs
 npm run test:schematic
 make help
 make test-schematic
