@@ -68,6 +68,29 @@ An environment override takes precedence, for example:
 SCHEMATICS_DIR=/srv/minecraft/schematics npm start
 ```
 
+## Selected structure validation
+
+The loader must explicitly select `sponge` or `mcedit`; format detection and
+alternate-format retries are not performed. `readValidatedSchematicTree` only
+accepts the isolated typed tree returned by `parseBoundedNbt`, then validates
+the selected structure before returning normalized dimensions, palette states,
+voxel indices, and structured warnings. Caller-created decoded objects do not
+inherit the parser's provenance. Sponge validation requires v2 and a positive
+`DataVersion`; compiler-only `Offset`, `BlockEntities`, and `Entities` checks
+are disabled by default and enabled only with `compilerShape: true`.
+
+Both readers require an exact numeric Java release and a matching active
+registry with an explicit positive `DataVersion`; a format revision or release
+alias cannot establish compatibility. Sponge's `DataVersion` must match the
+active registry, and every palette block/property must exist in that registry.
+MCEdit structures must also carry a matching `DataVersion` before conversion;
+classic legacy files without one are rejected because their source release
+cannot be established. MCEdit conversion requires an explicitly supplied
+legacy mapping table and consults only own entries, first exact `ID:metadata`,
+then own `ID:0`. The latter is reported as semantically uncertain; missing or
+inherited mappings reject the file. These checks and synthetic tests do not
+claim coverage for a real Java release registry or visual/live placement.
+
 ## Runtime release and registry
 
 Runtime transformations require an exact numeric Java release (for example

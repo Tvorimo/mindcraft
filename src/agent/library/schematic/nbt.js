@@ -3,6 +3,7 @@ import { gunzip } from 'node:zlib';
 import { inspectNbtWire, NBT_WIRE_MAX_DEPTH } from './nbt-wire.js';
 
 export const SCHEMATIC_NBT_LIMIT = 32 * 1024 * 1024;
+const isolatedNbtTrees = new WeakSet();
 
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer').get;
@@ -228,5 +229,11 @@ export async function parseBoundedNbt(input, encoding, limits = {}) {
   const inspection = inspectNbtWire(bytes, encoding, limits);
   if (inspection.prototypeName) throw new Error('NBT compound member __proto__ is not supported');
   const parsed = decodeDocument(bytes, encoding, NBT_WIRE_MAX_DEPTH);
+  isolatedNbtTrees.add(parsed);
   return { parsed, type: encoding, metadata: { size: bytes.length } };
+}
+
+/** True only for the isolated typed tree produced by this module's bounded parser. */
+export function isIsolatedNbtTree(tree) {
+  return tree !== null && typeof tree === 'object' && isolatedNbtTrees.has(tree);
 }
