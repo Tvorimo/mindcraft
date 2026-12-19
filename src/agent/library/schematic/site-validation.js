@@ -1,0 +1,224 @@
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldToEvents } from 'node:timers/promises';
+
+const MAX_VOLUME = 1_000_000;
+const MAX_READS = 250_000;
+const MAX_DURATION_MS = 2_000;
+const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
+const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
+
+function siteError(code, message) {
+    return Object.assign(new Error(message), { code });
+}
+
+function plainProperties(value, label) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new TypeError(`${label} must be an object`);
+    }
+    const copy = {};
+    for (const key of Reflect.ownKeys(value)) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (typeof key !== 'string' || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
+            throw new TypeError(`${label} must contain data properties only`);
+        }
+        const item = descriptor.value;
+        if (typeof item !== 'string' && typeof item !== 'boolean' &&
+            !(typeof item === 'number' && Number.isSafeInteger(item))) {
+            throw new TypeError(`${label} contains an invalid property value`);
+        }
+        Object.defineProperty(copy, key, { value: item, enumerable: true, writable: false, configurable: false });
+    }
+    return Object.freeze(copy);
+}
+
+function frozenPosition(position, label) {
+    if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
+        throw new TypeError(`${label} must contain safe integer coordinates`);
+    }
+    return Object.freeze({ x: position.x, y: position.y, z: position.z });
+}
+
+/** Copy and validate the complete transformed-volume plan before reading the world. */
+export function snapshotSchematicPlan(schematic) {
+    if (!schematic || typeof schematic !== 'object' || Array.isArray(schematic)) {
+        throw new TypeError('transformed schematic plan required');
+    }
+    const size = schematic.size ?? schematic.dimensions;
+    const origin = frozenPosition(schematic.origin, 'schematic origin');
+    if (!size || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(size[axis]) && size[axis] > 0)) {
+        throw new TypeError('schematic dimensions must be positive safe integers');
+    }
+    const volume = size.x * size.y * size.z;
+    if (!Number.isSafeInteger(volume) || volume > MAX_VOLUME || !Array.isArray(schematic.cells) || schematic.cells.length !== volume) {
+        throw new TypeError('schematic plan must contain every bounded cell, including air');
+    }
+
+    const cells = schematic.cells.map((cell, index) => {
+        if (!cell || typeof cell.name !== 'string' || !/^[a-z0-9_]+$/.test(cell.name) ||
+            !Number.isSafeInteger(cell.stateId) || cell.stateId < 0) {
+            throw new TypeError(`invalid schematic state at cell ${index}`);
+        }
+        const position = frozenPosition(cell.position, `cell ${index} position`);
+        const y = Math.floor(index / (size.x * size.z));
+        const withinLayer = index % (size.x * size.z);
+        const expected = { x: origin.x + withinLayer % size.x, y: origin.y + y, z: origin.z + Math.floor(withinLayer / size.x) };
+        if (position.x !== expected.x || position.y !== expected.y || position.z !== expected.z) {
+            throw new TypeError(`schematic cells are not a complete x-fastest volume at cell ${index}`);
+        }
+        return Object.freeze({ index, position, name: cell.name, stateId: cell.stateId,
+            properties: plainProperties(cell.properties ?? {}, `cell ${index} properties`) });
+    });
+    return Object.freeze({ size: Object.freeze({ x: size.x, y: size.y, z: size.z }), origin,
+        cells: Object.freeze(cells) });
+}
+
+/** Capture only observable identity from the connected runtime bot; no global lifecycle hooks are installed. */
+export function captureSchematicAttemptIdentity(bot) {
+    const identity = Object.freeze({ world: bot?.world, dimension: bot?.game?.dimension,
+        client: bot?._client, entity: bot?.entity, version: bot?.version, registry: bot?.registry });
+    if (!identity.world || typeof identity.dimension !== 'string' || !identity.dimension ||
+        !identity.client || !identity.entity || typeof identity.version !== 'string' || !identity.registry) {
+        throw siteError('SCHEMATIC_CLEAR_CANCELLED', 'Connected world identity is unavailable');
+    }
+    return identity;
+}
+
+export function isSchematicAttemptIdentityCurrent(bot, identity) {
+    return Boolean(identity && bot?.world === identity.world && bot?.game?.dimension === identity.dimension &&
+        bot?._client === identity.client && bot?.entity === identity.entity && bot?.version === identity.version &&
+        bot?.registry === identity.registry && !(typeof bot?.health === 'number' && bot.health <= 0) &&
+        !identity.client?.ended && !identity.client?.socket?.destroyed);
+}
+
+export function assertSchematicAttemptCurrent(bot, identity, isInterrupted = () => Boolean(bot?.interrupt_code)) {
+    if (isInterrupted() || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+        throw siteError('SCHEMATIC_CLEAR_CANCELLED', 'Schematic planning or site validation was interrupted or the world identity changed');
+    }
+}
+
+function blockProperties(block, position) {
+    let value;
+    try {
+        value = typeof block.getProperties === 'function' ? block.getProperties() : (block._properties ?? block.properties);
+    } catch {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`);
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`);
+    }
+    try {
+        return plainProperties(value, 'world block properties');
+    } catch (error) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are uncertain at ${position.x},${position.y},${position.z}: ${error.message}`);
+    }
+}
+
+function blockDefinition(bot, block) {
+    const byName = bot.registry?.blocksByName;
+    const byState = bot.registry?.blocksByStateId;
+    const named = byName && Object.hasOwn(byName, block.name) ? byName[block.name] : null;
+    const indexed = byState && Object.hasOwn(byState, block.stateId) ? byState[block.stateId] : null;
+    if (!named || !indexed || indexed.name !== block.name || indexed !== named) return false;
+    return true;
+}
+
+export function captureSchematicBlockState(bot, block, position) {
+    if (!block || typeof block.name !== 'string' || !/^[a-z0-9_]+$/.test(block.name) ||
+        !Number.isSafeInteger(block.stateId) || block.stateId < 0 || !blockDefinition(bot, block)) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Unknown or unloaded block state at ${position.x},${position.y},${position.z}`);
+    }
+    let attached;
+    try {
+        attached = JSON.stringify([block.entity ?? null, block.blockEntity ?? null, block._blockEntity ?? null, block.nbt ?? null]);
+    } catch {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`);
+    }
+    if (typeof attached !== 'string') {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`);
+    }
+    return Object.freeze({ position: frozenPosition(position, 'world block position'), name: block.name,
+        stateId: block.stateId, properties: blockProperties(block, position), attached,
+        diggable: block.diggable, boundingBox: block.boundingBox });
+}
+
+function sameProperties(left, right) {
+    const keys = Object.keys(left).sort();
+    const other = Object.keys(right).sort();
+    return keys.length === other.length && keys.every((key, index) => key === other[index] &&
+        typeof left[key] === typeof right[key] && left[key] === right[key]);
+}
+
+export function schematicCellMatches(snapshot, cell) {
+    return snapshot.name === cell.name && snapshot.stateId === cell.stateId && sameProperties(snapshot.properties, cell.properties);
+}
+
+export function isProtectedSiteObstruction(snapshot) {
+    if (snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
+        PROTECTED_NAME.test(snapshot.name) || /^(?:water|lava|powder_snow|fire|cactus|magma_block)$/.test(snapshot.name)) return true;
+    return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
+        value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+function checkClock(now) {
+    const value = now();
+    if (!Number.isFinite(value)) throw new TypeError('monotonic clock must return a finite number');
+    return value;
+}
+
+/** Re-read the selected cells immediately before any later edit; this function never mutates the world. */
+export async function revalidateBalancedSchematicSite(bot, candidate, {
+    Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
+    yieldControl = yieldToEvents,
+    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+} = {}) {
+    if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
+    if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
+        throw new RangeError('site validation budgets may only be reduced from the runtime maximums');
+    }
+    if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    const site = candidate?.site;
+    if (!site?.plan || !site?.attemptIdentity || !Number.isSafeInteger(candidate.dx) || !Number.isSafeInteger(candidate.dz) ||
+        !Array.isArray(site.snapshots) || site.snapshots.length !== site.plan.cells.length) {
+        throw new TypeError('complete balanced candidate required for fresh site validation');
+    }
+    const started = checkClock(now);
+    let reads = 0;
+    const check = () => {
+        assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
+        if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh site validation timed out');
+    };
+    const current = [];
+    for (let index = 0; index < site.plan.cells.length; index++) {
+        check();
+        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh site validation exceeded the world-read budget');
+        const cell = site.plan.cells[index];
+        const position = { x: cell.position.x + candidate.dx, y: cell.position.y, z: cell.position.z + candidate.dz };
+        if (![position.x, position.y, position.z].every(Number.isSafeInteger)) throw siteError('SCHEMATIC_SITE_UNSAFE', 'Selected site coordinates exceed safe bounds');
+        reads++;
+        let block;
+        try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+        catch { throw siteError('SCHEMATIC_SITE_UNSAFE', `Cannot freshly inspect ${position.x},${position.y},${position.z}`); }
+        check();
+        const snapshot = captureSchematicBlockState(bot, block, position);
+        const planned = site.snapshots[index];
+        if (snapshot.name !== planned.name || snapshot.stateId !== planned.stateId ||
+            !sameProperties(snapshot.properties, planned.properties) || snapshot.attached !== planned.attached ||
+            snapshot.diggable !== planned.diggable || snapshot.boundingBox !== planned.boundingBox) {
+            throw siteError('SCHEMATIC_SITE_CHANGED', `Selected site changed at ${position.x},${position.y},${position.z}`);
+        }
+        if (!schematicCellMatches(snapshot, cell) && isProtectedSiteObstruction(snapshot)) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', `Protected or unsafe obstruction at ${position.x},${position.y},${position.z}`);
+        }
+        current.push(snapshot);
+        if ((index + 1) % 128 === 0 && index + 1 < site.plan.cells.length) {
+            await yieldControl();
+            check();
+        }
+    }
+    check();
+    return Object.freeze({ dx: candidate.dx, dz: candidate.dz, reads, snapshots: Object.freeze(current) });
+}
+
+export const schematicSiteLimits = Object.freeze({ maxWorldReads: MAX_READS, maxDurationMs: MAX_DURATION_MS });
+export const schematicAirNames = AIR_NAMES;

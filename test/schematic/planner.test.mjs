@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { balancedCandidateOffsets, balancedPlannerLimits, planBalancedSchematicSite } from '../../src/agent/library/schematic/planner.js';
+import { revalidateBalancedSchematicSite } from '../../src/agent/library/schematic/site-validation.js';
+
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest'].map((name, stateId) =>
+    [name, { name, stateId }]));
+const registry = {
+    blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+};
+
+function block(name, { attached = null, diggable = true, properties = {} } = {}) {
+    const definition = definitions[name];
+    return { name, stateId: definition.stateId, diggable, boundingBox: name === 'air' ? 'empty' : 'block',
+        entity: attached, getProperties: () => ({ ...properties }) };
+}
+
+function fixture(length = 1, values = new Map()) {
+    const reads = [];
+    let writes = 0;
+    const bot = {
+        world: {}, game: { dimension: 'overworld' }, _client: { socket: {} }, entity: {},
+        version: '1.21.6', registry, health: 20, interrupt_code: false,
+        blockAt(position) {
+            reads.push(key(position));
+            return values.has(key(position)) ? values.get(key(position)) : block('stone');
+        },
+        dig() { writes++; throw new Error('planner must not dig'); },
+        placeBlock() { writes++; throw new Error('planner must not place'); },
+    };
+    const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 }, size: { x: length, y: 1, z: 1 },
+        cells: Array.from({ length }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
+            name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
+    return { bot, schematic, reads, writes: () => writes };
+}
+
+const options = (extra = {}) => ({ Vec3Class: Vec3, now: () => 0, yieldControl: async () => {}, ...extra });
+
+test('default stepped offsets are deterministic, circular, nearest-first and first-valid wins', async () => {
+    const offsets = balancedCandidateOffsets();
+    assert.deepEqual(offsets.slice(0, 5).map(({ dx, dz }) => [dx, dz]), [[0, 0], [-2, 0], [0, -2], [0, 2], [2, 0]]);
+    assert.ok(offsets.every(({ dx, dz }) => dx * dx + dz * dz <= 16 && dx % 2 === 0 && dz % 2 === 0));
+
+    const f = fixture(1, new Map([['0,64,0', block('poppy')]]));
+    const result = await planBalancedSchematicSite(f.bot, f.schematic, options({ threshold: 1 }));
+    assert.deepEqual([result.dx, result.dz, result.obstructions], [-2, 0, 0]);
+    assert.equal(result.search.strategy, 'stepped');
+    assert.equal(result.search.step, 2);
+    assert.equal(result.search.selection, 'first_valid');
+    assert.deepEqual(f.reads, ['0,64,0', '-2,64,0']);
+    assert.equal(result.complete, true);
+    assert.equal(f.writes(), 0);
+});
+
+test('strict threshold pruning never qualifies an incomplete candidate', async () => {
+    const f = fixture(2, new Map([['0,64,0', block('poppy')]]));
+    await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic, options({ radius: 0, threshold: 1 })),
+        { code: 'SCHEMATIC_NO_SITE' });
+    assert.deepEqual(f.reads, ['0,64,0']);
+    assert.equal(f.writes(), 0);
+});
+
+test('best selection prunes only when a partial score cannot beat its incumbent', async () => {
+    const f = fixture(2, new Map([['0,64,0', block('poppy')], ['1,64,0', block('stone')], ['-2,64,0', block('poppy')]]));
+    const read = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        if (position.z !== 0 || position.x < 0 || position.x >= 2) {
+            f.reads.push(key(position));
+            return block('poppy');
+        }
+        return read(position);
+    };
+    const result = await planBalancedSchematicSite(f.bot, f.schematic,
+        options({ radius: 2, threshold: 3, selection: 'best' }));
+    assert.deepEqual([result.dx, result.dz, result.obstructions], [0, 0, 1]);
+    assert.equal(result.search.candidatesVisited, 5);
+    // The center establishes a one-obstruction incumbent; every remaining candidate is pruned on its first mismatch.
+    assert.equal(f.reads.length, 6);
+    assert.equal(result.search.reads, f.reads.length);
+});
+
+test('protected blocks cannot qualify and planning never mutates the world', async () => {
+    const f = fixture(1, new Map([['0,64,0', block('chest')]]));
+    await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic, options({ radius: 0 })),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(f.writes(), 0);
+});
+
+test('interruption and world replacement abort instead of returning partial evidence', async () => {
+    const interrupted = fixture(2);
+    interrupted.bot.blockAt = (position) => {
+        interrupted.reads.push(key(position));
+        interrupted.bot.interrupt_code = true;
+        return block('stone');
+    };
+    await assert.rejects(planBalancedSchematicSite(interrupted.bot, interrupted.schematic, options({ radius: 0 })),
+        { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(interrupted.reads.length, 1);
+
+    const replaced = fixture(1);
+    replaced.bot.blockAt = (position) => {
+        replaced.reads.push(key(position));
+        replaced.bot.world = {};
+        return block('stone');
+    };
+    await assert.rejects(planBalancedSchematicSite(replaced.bot, replaced.schematic, options({ radius: 0 })),
+        { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+});
+
+test('fake monotonic clock and read limit bound the search', async () => {
+    const timed = fixture(1);
+    let time = 0;
+    await assert.rejects(planBalancedSchematicSite(timed.bot, timed.schematic,
+        options({ radius: 0, now: () => (time += 600), maxDurationMs: 1_000 })), { code: 'SCHEMATIC_SITE_BUDGET' });
+
+    const bounded = fixture(2);
+    await assert.rejects(planBalancedSchematicSite(bounded.bot, bounded.schematic,
+        options({ radius: 0, maxWorldReads: 1 })), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(bounded.reads.length, 1);
+    assert.equal(balancedPlannerLimits.maxWorldReads, 250_000);
+    assert.equal(balancedPlannerLimits.maxDurationMs, 2_000);
+});
+
+test('fresh pre-edit revalidation accepts unchanged snapshots and rejects stale terrain', async () => {
+    const f = fixture(1);
+    const candidate = await planBalancedSchematicSite(f.bot, f.schematic, options({ radius: 0 }));
+    const fresh = await revalidateBalancedSchematicSite(f.bot, candidate, options());
+    assert.equal(fresh.reads, 1);
+
+    f.bot.blockAt = () => block('poppy');
+    await assert.rejects(revalidateBalancedSchematicSite(f.bot, candidate, options()), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.equal(f.writes(), 0);
+});
+
+test('fresh validation rechecks interruption and refuses unreadable or protected site states', async () => {
+    const interrupted = fixture(1);
+    const candidate = await planBalancedSchematicSite(interrupted.bot, interrupted.schematic, options({ radius: 0 }));
+    interrupted.bot.interrupt_code = true;
+    await assert.rejects(revalidateBalancedSchematicSite(interrupted.bot, candidate, options()),
+        { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+
+    const protectedSite = fixture(1);
+    const protectedCandidate = await planBalancedSchematicSite(protectedSite.bot, protectedSite.schematic, options({ radius: 0 }));
+    const originalSnapshot = protectedCandidate.site.snapshots[0];
+    const chest = block('chest');
+    const forgedCandidate = { ...protectedCandidate, site: { ...protectedCandidate.site,
+        snapshots: [Object.freeze({ ...originalSnapshot, name: 'chest', stateId: definitions.chest.stateId, diggable: true })] } };
+    protectedSite.bot.blockAt = () => chest;
+    await assert.rejects(revalidateBalancedSchematicSite(protectedSite.bot, forgedCandidate, options()),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+});
+
+test('budgets cannot be raised above the hard runtime maxima', async () => {
+    const f = fixture(1);
+    await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic,
+        options({ maxWorldReads: 250_001 })), /budgets may only be reduced/);
+    await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic,
+        options({ maxDurationMs: 2_001 })), /budgets may only be reduced/);
+});

@@ -158,3 +158,33 @@ workflow proposes a repair, its report must justify the source side and local
 region, state the reference-evidence status, enumerate exact old-to-new edits,
 and define safe thresholds before any mutation. Those requirements are not an
 approval flag or a claim that the source side is correct.
+
+## Balanced site planning
+
+`planBalancedSchematicSite(bot, schematic, options)` ranks only a complete,
+transformed cell plan and never edits the world. Defaults are a circular radius
+of 4, strict obstruction threshold of 9 (eligible candidates have fewer than 9
+obstructions), stepped sampling at step 2, and first-valid selection in stable
+nearest-first coordinate order. Candidates are rejected when inspection is
+uncertain or a protected/unsafe obstruction is observed. The hard search limits
+are 250,000 world reads and 2 seconds; smaller budgets may be injected for
+focused callers/tests, but limits cannot be raised. Interruption and connected
+world identity are checked around reads and yields. A partial scan, budget
+exhaustion, interruption, or world transition never returns a candidate.
+
+`revalidateBalancedSchematicSite` is a separate read-only gate for a caller to
+run immediately before any later mutation. It freshly checks world identity,
+interruption, all selected cell states and attached data, and the conservative
+protected-state checks; changed or unsafe evidence rejects the candidate. A
+successful plan or revalidation is not mutation authority and this module does
+not clear blocks. Block identifiers cannot establish whether ordinary natural
+terrain was player-placed, and the protected-name heuristic is not a complete
+ownership or gameplay-safety classifier. A future executor must use a narrowly
+bounded, explicitly justified clearing policy and revalidate its own authority;
+no live placement, physics, or visual-fidelity claim follows from planner tests.
+
+Focused planner verification:
+
+```sh
+node --test test/schematic/planner.test.mjs
+```
