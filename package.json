@@ -43,6 +43,7 @@
         "postinstall": "patch-package",
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\"",
+        "test:schematic": "node --test test/schematic/config.test.mjs",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",
         "challenge": "node tests/challenges/courses/run.js",

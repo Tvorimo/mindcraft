@@ -1,0 +1,61 @@
+# Runtime schematics
+
+The runtime consumes precompiled schematics from a local directory. It does not
+compile content or bundle a schematic pack.
+
+## Directory configuration
+
+The directory is selected in this order:
+
+1. The `SCHEMATICS_DIR` environment variable.
+2. The `schematics_dir` value in [`settings.js`](../settings.js).
+3. The repository-local `tmp/schematics` directory.
+
+An empty environment/config value is treated as unset. Relative paths are
+resolved from the runtime repository root; absolute paths are used as given.
+The existing [`tmp/` ignore rule](../.gitignore) excludes the default directory
+from version control. Missing content is optional and does not cause a compiler
+or bundled assets to be installed.
+
+Example configuration:
+
+```js
+// settings.js
+"schematics_dir": "./my-compiled-schematics"
+```
+
+An environment override takes precedence, for example:
+
+```sh
+SCHEMATICS_DIR=/srv/minecraft/schematics npm start
+```
+
+## Runtime release and registry
+
+Runtime transformations require an exact numeric Java release (for example
+`1.21.6`), not an alias, snapshot, protocol version, or format revision. The
+active-registry adapter retains the connected bot's `version` and canonical
+`bot.registry` object; it does not import another release registry or use a
+hardcoded supported-version list.
+
+## Prerequisites and checks
+
+The focused configuration/registry test uses only the built-in Node test
+runner and has no dependency-installation prerequisite. Use Node.js 18 or 20
+LTS as recommended by the project; the current test uses no application
+dependencies. The bot itself still uses the dependencies declared in
+[`package.json`](../package.json), installed with `npm install` as described in
+the main README.
+
+From the repository root:
+
+```sh
+node --test test/schematic/config.test.mjs
+npm run test:schematic
+make help
+make test-schematic
+```
+
+The existing `npm test`, `npm run test:agent`, and `npm run test:all` commands
+remain unchanged. The focused test is registered separately and requires no
+Minecraft server or API key.

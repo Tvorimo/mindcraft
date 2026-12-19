@@ -202,6 +202,17 @@ Some of the node modules that we depend on have bugs in them. To add a patch, ch
 
 ## Testing
 
+### Precompiled schematics
+
+The runtime reads locally supplied compiled schematics; it does not include a
+pack or compiler. Set `schematics_dir` in [`settings.js`](settings.js), or set
+`SCHEMATICS_DIR` in the environment to override it. Without either setting,
+the runtime default is the ignored repository-local `tmp/schematics` directory.
+See [`docs/SCHEMATICS.md`](docs/SCHEMATICS.md) for path precedence, exact
+release/active-registry behavior, prerequisites, and the focused test command.
+Run `node --test test/schematic/config.test.mjs` or `make test-schematic` for
+the dependency-light foundation test.
+
 None of the testing needs a model or an API key. There are two test suites, which say whether something is broken, and the challenges, which measure how well the bots get around, collect and fight.
 
 - `npm test` runs the unit tests in `tests/unit`. They cover logic that does not need a Minecraft world, like command parsing and how generated code is prepared for execution.
