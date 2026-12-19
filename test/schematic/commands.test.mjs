@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { Vec3 } from 'vec3';
+import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+
+const concat = (...parts) => Buffer.concat(parts);
+const byte = (value) => Buffer.from([value & 0xff]);
+const short = (value) => { const out = Buffer.alloc(2); out.writeInt16BE(value); return out; };
+const int = (value) => { const out = Buffer.alloc(4); out.writeInt32BE(value); return out; };
+const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
+const tag = (type, name, payload) => concat(byte(type), string(name), payload);
+const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
+const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+
+function syntheticSchematic() {
+    const palette = compound('Palette', [tag(3, 'minecraft:stone', int(0))]);
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), palette, byteArray('BlockData', [0])]);
+}
+
+class TestVec3 extends Vec3 {
+    offset(x, y, z) { return new TestVec3(this.x + x, this.y + y, this.z + z); }
+    floored() { return new TestVec3(Math.floor(this.x), Math.floor(this.y), Math.floor(this.z)); }
+}
+
+function makeBot({ interruptFirstPlacement = false } = {}) {
+    const air = { name: 'air', stateId: 0, states: [], schematicStates: [{ stateId: 0, properties: {} }] };
+    const stone = { name: 'stone', stateId: 1, states: [], schematicStates: [{ stateId: 1, properties: {} }] };
+    const registry = { version: { dataVersion: 1234 }, blocksByName: { air, stone }, blocksByStateId: { 0: air, 1: stone } };
+    const world = new Map();
+    const key = (position) => `${position.x},${position.y},${position.z}`;
+    const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : 0, position,
+        diggable: true, boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) });
+    const bot = new EventEmitter();
+    bot.world = {};
+    bot._client = new EventEmitter();
+    bot.game = { dimension: 'overworld', gameMode: 'survival' };
+    bot.version = '1.21.6';
+    bot.registry = registry;
+    bot.entity = { position: new TestVec3(0.5, 64, 0.5) };
+    bot.health = 20;
+    bot.lastDamageTime = 0;
+    bot.interrupt_code = false;
+    bot.in_combat = false;
+    bot.oxygenLevel = 20;
+    bot.pathfinder = { setGoal() {} };
+    bot.stopDigging = () => {};
+    bot.modes = { isOn: () => false };
+    bot.inventory = { findInventoryItem: (name) => name === 'stone' ? { name: 'stone' } : null };
+    bot.equip = async () => {};
+    bot.lookAt = async () => {};
+    bot.blockAt = (position) => world.get(key(position)) ?? makeBlock('air', new TestVec3(position.x, position.y, position.z));
+    world.set('0,63,0', makeBlock('stone', new TestVec3(0, 63, 0)));
+    let placements = 0;
+    bot.placeBlock = async (support, face) => {
+        const position = new TestVec3(support.position.x + face.x, support.position.y + face.y, support.position.z + face.z);
+        world.set(key(position), makeBlock('stone', position));
+        placements++;
+        if (interruptFirstPlacement && placements === 1) {
+            bot.in_combat = true;
+            bot.interrupt_code = true;
+        }
+    };
+    return { bot, world, get placements() { return placements; } };
+}
+
+function fakeAgent(bot) {
+    return {
+        bot,
+        actions: {
+            async runAction(_label, action) {
+                bot.output ??= '';
+                bot.output = '';
+                await action();
+                const message = bot.output;
+                bot.output = '';
+                return { message: `Action output:\n${message}`, interrupted: bot.interrupt_code, timedout: false };
+            },
+        },
+    };
+}
+
+async function withCatalogue(t, callback) {
+    const original = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-commands-'));
+    t.after(async () => {
+        if (original === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = original;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    process.env.SCHEMATICS_DIR = root;
+    const entryDirectory = path.join(root, 'synthetic-pack', 'test-hall');
+    await fs.mkdir(entryDirectory, { recursive: true });
+    const filePath = path.join(entryDirectory, '1.21.6.schem');
+    await fs.writeFile(filePath, syntheticSchematic());
+    return callback({ root, filePath });
+}
+
+test('schematic commands are registered with query/action metadata and list the configured catalogue', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const query = getCommand('!listSchematics');
+        const action = getCommand('buildSchematic');
+        assert.equal(typeof query?.perform, 'function');
+        assert.equal(typeof action?.perform, 'function');
+        assert.equal(getCommandSpec().find((command) => command.name === 'listSchematics')?.action, false);
+        assert.equal(getCommandSpec().find((command) => command.name === 'buildSchematic')?.action, true);
+
+        const listed = await query.perform({});
+        assert.ok(listed.includes(`${root}/synthetic-pack/test-hall/1.21.6.schem`));
+        assert.match(listed, /synthetic-pack\/test-hall@1\.21\.6 \(sponge;/);
+        const missing = await executeCommand(fakeAgent(makeBot().bot), buildCommand('buildSchematic', { pack: 'absent', name: 'hall' }));
+        assert.match(missing, /Schematic build failed: schematic variant unavailable: absent\/hall@1\.21\.6/);
+    });
+});
+
+test('catalogue-to-build command resumes only eligible recovery on the original synthetic source', async (t) => {
+    await withCatalogue(t, async () => {
+        const fixture = makeBot({ interruptFirstPlacement: true });
+        const agent = fakeAgent(fixture.bot);
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall' });
+        assert.equal(command.error, undefined);
+
+        const paused = await executeCommand(agent, command);
+        assert.match(paused, /paused after 1 confirmed cells/);
+        assert.equal(fixture.placements, 1);
+
+        fixture.bot.interrupt_code = false;
+        fixture.bot.in_combat = false;
+        const resumed = await executeCommand(agent, command);
+        assert.match(resumed, /completed \(1 confirmed cells\)/);
+        assert.equal(fixture.placements, 1, 'the retained completed cell is not placed twice');
+    });
+});
+
+test('explicit cancellation drops pending recovery instead of reviving it on a repeated command', async (t) => {
+    await withCatalogue(t, async ({ filePath }) => {
+        const fixture = makeBot({ interruptFirstPlacement: true });
+        const agent = fakeAgent(fixture.bot);
+        agent.self_prompter = { isActive: () => false };
+        agent.clearBotLogs = () => { fixture.bot.output = ''; };
+        agent.actions.stop = async () => {};
+        agent.actions.cancelResume = () => {};
+        const command = buildCommand('buildSchematic', { pack: 'synthetic-pack', name: 'test-hall' });
+        const paused = await executeCommand(agent, command);
+        assert.match(paused, /paused after/);
+
+        const stopped = await executeCommand(agent, buildCommand('!stop'));
+        assert.match(stopped, /Agent stopped/);
+        fixture.bot.interrupt_code = false;
+        fixture.bot.in_combat = false;
+        await fs.writeFile(filePath, Buffer.from('not an NBT document'));
+        const rejected = await executeCommand(agent, command);
+        assert.match(rejected, /Schematic build failed: .*NBT/i);
+        assert.equal(fixture.placements, 1);
+    });
+});

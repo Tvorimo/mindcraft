@@ -8,6 +8,7 @@ import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { cancelSchematicBuild } from './commands/actions.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -332,6 +333,10 @@ export class Agent {
                 if (checkInterrupt()) break;
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
+                if (isAction(command.commandName) && command.commandName !== '!buildSchematic') {
+                    cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
+                }
+
                 this.routeResponse(source, pre_message, command);
 
                 let execute_res = await executeCommand(this, command);
@@ -377,6 +382,9 @@ export class Agent {
         if (command.commandName === '!newAction') {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             await this.history.add(source, message ?? command.params.prompt);
+        }
+        if (isAction(command.commandName) && command.commandName !== '!buildSchematic') {
+            cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
         }
         const result = await executeCommand(this, command);
         if (result)
@@ -460,15 +468,18 @@ export class Agent {
         });
         // Use connection handler for runtime disconnects
         this.bot.on('end', (reason) => {
+            cancelSchematicBuild(this, 'disconnect');
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);
                 this.cleanKill(msg);
             }
         });
         this.bot.on('death', () => {
+            cancelSchematicBuild(this, 'death');
             this.actions.cancelResume();
             this.actions.stop();
         });
+        this.bot.on('respawn', () => cancelSchematicBuild(this, 'world-transition'));
         // what the bot was doing in the seconds before it died, written to the log with its name: where it
         // was, what was running, what its controls were set to and what its modes last said. The log's other
         // lines carry no name, so a death could not be laid at any mode's door
@@ -489,6 +500,7 @@ export class Agent {
             box.length = 0;
         });
         this.bot.on('kicked', (reason) => {
+            cancelSchematicBuild(this, 'disconnect');
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);
                 this.cleanKill(msg);

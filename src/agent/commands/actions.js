@@ -1,9 +1,176 @@
+import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import * as skills from '../library/skills.js';
+import { makeItem } from '../../utils/mcdata.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
+import { discoverSchematics, selectSchematic } from '../library/schematic/catalog.js';
+import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.js';
+import { readValidatedSchematicTree } from '../library/schematic/readers.js';
+import { createActiveRegistryAdapter } from '../library/schematic/registry.js';
+import { transformSchematic } from '../library/schematic/transforms.js';
+import { cancelSchematicExecution, executeBalancedSchematic } from '../library/schematic/executor.js';
+import { Vec3 } from 'vec3';
 
-function runAsAction (actionFn, resume = false, timeout = -1) {
+const schematicBuilds = new WeakMap();
+const schematicAir = new Set(['air', 'cave_air', 'void_air']);
+
+export function cancelSchematicBuild(agent, reason = 'replacement') {
+    const pending = schematicBuilds.get(agent);
+    const cancelled = cancelSchematicExecution(agent?.bot, pending?.recovery ?? null, reason);
+    schematicBuilds.delete(agent);
+    return cancelled;
+}
+
+function sameStateProperties(left, right) {
+    const leftKeys = Object.keys(left ?? {}).sort();
+    const rightKeys = Object.keys(right ?? {}).sort();
+    return leftKeys.length === rightKeys.length && leftKeys.every((key, index) =>
+        key === rightKeys[index] && String(left[key]) === String(right[key]));
+}
+
+function canonicalState(registry, state) {
+    const definition = registry.getBlockByName(state.name);
+    const variant = definition?.schematicStates?.find((candidate) =>
+        candidate && sameStateProperties(candidate.properties, state.properties));
+    if (!variant || !Number.isSafeInteger(variant.stateId)) {
+        throw new Error(`active canonical state table is unavailable for ${state.name}${JSON.stringify(state.properties)}`);
+    }
+    return { name: state.name, stateId: variant.stateId, properties: { ...variant.properties } };
+}
+
+function validatedToSchematic(validated, registry, origin) {
+    const [x, y, z] = validated.dims;
+    const states = validated.states.map((state) => canonicalState(registry, state));
+    return transformSchematic({
+        version: validated.version,
+        size: { x, y, z },
+        cells: validated.indices.map((stateIndex) => states[stateIndex]),
+    }, { operations: [], origin, registry });
+}
+
+async function readSchematicFile(filePath) {
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const file = await fs.open(filePath, fsConstants.O_RDONLY | noFollow);
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile()) throw new Error('selected schematic path is not a regular file');
+        if (stat.size > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+        const chunks = [];
+        let total = 0;
+        while (total <= SCHEMATIC_NBT_LIMIT) {
+            const chunk = Buffer.alloc(Math.min(64 * 1024, SCHEMATIC_NBT_LIMIT + 1 - total));
+            const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+            chunks.push(chunk.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {
+        await file.close();
+    }
+}
+
+function eligibleSchematicInterruption(bot) {
+    if (!bot?.interrupt_code) return false;
+    if (bot.in_combat) return true;
+    const position = bot.entity?.position;
+    if (!position || typeof bot.blockAt !== 'function') return false;
+    let feet;
+    let head;
+    try {
+        feet = bot.blockAt(position)?.name;
+        head = bot.blockAt(position.offset(0, 1, 0))?.name;
+    } catch {
+        return false;
+    }
+    const hazard = [feet, head];
+    if (hazard.some((name) => name === 'lava' || name === 'fire')) return true;
+    if (bot.oxygenLevel !== undefined && bot.oxygenLevel < 8 && hazard.some((name) => name === 'water')) return true;
+    return Date.now() - (bot.lastDamageTime ?? 0) < 3000 &&
+        (bot.health < 5 || (bot.lastDamageTaken ?? 0) >= bot.health);
+}
+
+async function placeSchematicCell({ bot, cell, position, Vec3Class }) {
+    if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
+    const targetPosition = new Vec3Class(position.x, position.y, position.z);
+    const target = bot.blockAt(targetPosition);
+    if (!target || !schematicAir.has(target.name)) {
+        throw new Error(`refusing to replace changed or non-air target at ${position.x},${position.y},${position.z}`);
+    }
+
+    if (bot.modes?.isOn?.('cheat')) {
+        const properties = Object.entries(cell.properties).map(([key, value]) => `${key}=${value}`).join(',');
+        const state = `minecraft:${cell.name}${properties ? `[${properties}]` : ''}`;
+        bot.chat(`/setblock ${position.x} ${position.y} ${position.z} ${state} keep`);
+        return;
+    }
+
+    let item = bot.inventory?.findInventoryItem?.(cell.name);
+    if (!item && bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+        await bot.creative.setInventorySlot(36, makeItem(cell.name, 1));
+        item = bot.inventory?.findInventoryItem?.(cell.name);
+    }
+    if (!item) throw new Error(`required inventory item unavailable: ${cell.name}`);
+    if (typeof bot.equip !== 'function' || typeof bot.placeBlock !== 'function') {
+        throw new Error('connected bot does not expose safe single-cell placement APIs');
+    }
+    const supports = [
+        { offset: [-1, 0, 0], face: [1, 0, 0] }, { offset: [1, 0, 0], face: [-1, 0, 0] },
+        { offset: [0, -1, 0], face: [0, 1, 0] }, { offset: [0, 1, 0], face: [0, -1, 0] },
+        { offset: [0, 0, -1], face: [0, 0, 1] }, { offset: [0, 0, 1], face: [0, 0, -1] },
+    ];
+    const support = supports.map(({ offset, face }) => ({
+        block: bot.blockAt(targetPosition.offset(...offset)),
+        face: new Vec3Class(...face),
+    })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
+    if (!support) throw new Error(`no solid adjacent support for safe placement at ${position.x},${position.y},${position.z}`);
+    await bot.equip(item, 'hand');
+    await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
+    // Use the underlying one-block Mineflayer primitive: unlike the general skill
+    // helper it never digs or replaces a target that changed after validation.
+    await bot.placeBlock(support.block, support.face);
+}
+
+async function settleSchematicCell({ bot }) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (bot.interrupt_code) return;
+}
+
+async function prepareSchematicBuild(agent, pack, name, format) {
+    const bot = agent.bot;
+    const version = bot.version;
+    const pending = schematicBuilds.get(agent);
+    if (pending && pending.pack === pack && pending.name === name && pending.version === version &&
+        (format === undefined || format === pending.format)) {
+        return pending;
+    }
+    if (pending) cancelSchematicBuild(agent, 'replacement');
+
+    const catalog = await discoverSchematics();
+    const entry = selectSchematic(catalog, { pack, name, version, ...(format ? { format } : {}) });
+    const registry = createActiveRegistryAdapter(bot);
+    const parsed = await parseBoundedNbt(await readSchematicFile(entry.path), 'big');
+    const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    const position = bot.entity?.position;
+    if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) {
+        throw new Error('connected bot position is unavailable');
+    }
+    const origin = { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) };
+    const schematic = validatedToSchematic(validated, registry, origin);
+    const options = Object.freeze({ pack, name, version, format: entry.format, origin: Object.freeze({ ...origin }) });
+    const build = {
+        pack, name, version, format: entry.format, entry, registry, schematic, options,
+        sourceIdentity: Object.freeze({ path: entry.path, format: entry.format, version: entry.version }),
+        catalogWarnings: catalog.warnings, readerWarnings: validated.warnings, recovery: null,
+    };
+    schematicBuilds.set(agent, build);
+    return build;
+}
+
+function runAsAction (actionFn, resume = false, timeout = -1, { returnOnInterrupt = false } = {}) {
     let actionLabel = null;  // Will be set on first use
     
     const wrappedAction = async function (agent, ...args) {
@@ -13,12 +180,13 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             actionLabel = actionObj.name.substring(1); // Remove the ! prefix
         }
 
+        let actionResult;
         const actionFnWithAgent = async () => {
-            await actionFn(agent, ...args);
+            actionResult = await actionFn(agent, ...args);
         };
         const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
         if (code_return.interrupted && !code_return.timedout)
-            return;
+            return returnOnInterrupt ? actionResult : undefined;
         return code_return.message;
     }
 
@@ -62,6 +230,7 @@ export const actionsList = [
         name: '!stop',
         description: 'Force stop all actions and commands that are currently executing.',
         perform: async function (agent) {
+            cancelSchematicBuild(agent, 'explicit-stop');
             await agent.actions.stop();
             agent.clearBotLogs();
             agent.actions.cancelResume();
@@ -506,6 +675,54 @@ export const actionsList = [
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);
         })
+    },
+    {
+        name: '!buildSchematic',
+        description: 'Build one exact compiled schematic from SCHEMATICS_DIR near your current position. Requires an exact active Java release; unsafe cells, unknown states, unsupported mappings, and obstructions fail closed.',
+        params: {
+            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'name': { type: 'string', description: 'Exact schematic directory name shown by listSchematics.' },
+            'format': { type: 'string', description: 'Optional exact format (sponge or mcedit) when the catalogue has an ambiguous variant.', optional: true },
+        },
+        perform: runAsAction(async (agent, pack, name, format) => {
+            let build;
+            try {
+                build = await prepareSchematicBuild(agent, pack, name, format);
+                for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
+                    skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
+                }
+                const outcome = await executeBalancedSchematic(agent.bot, build.schematic, {
+                    sourceIdentity: build.sourceIdentity,
+                    options: build.options,
+                    recovery: build.recovery,
+                    Vec3Class: Vec3,
+                    placeCell: placeSchematicCell,
+                    settle: settleSchematicCell,
+                    stop: () => {
+                        agent.bot.stopDigging?.();
+                        if (typeof agent.bot.pathfinder?.setGoal === 'function') agent.bot.pathfinder.setGoal(null);
+                        else agent.bot.pathfinder?.stop?.();
+                    },
+                    cleanup: async () => {
+                        agent.bot.stopDigging?.();
+                        if (typeof agent.bot.pathfinder?.setGoal === 'function') agent.bot.pathfinder.setGoal(null);
+                        else agent.bot.pathfinder?.stop?.();
+                    },
+                    isTemporaryInterruption: ({ bot }) => eligibleSchematicInterruption(bot),
+                });
+                if (outcome.status === 'interrupted') {
+                    build.recovery = outcome.recovery;
+                    return `Schematic build paused after ${outcome.completedWork.length} confirmed cells by an eligible temporary safety interruption. Repeat !buildSchematic with the same pack and name to resume after cleanup and fresh validation.`;
+                }
+                schematicBuilds.delete(agent);
+                skills.log(agent.bot, `Schematic ${pack}/${name}@${build.version} completed (${outcome.completedWork.length} confirmed cells).`);
+            } catch (error) {
+                schematicBuilds.delete(agent);
+                const message = `Schematic build failed: ${error.message}`;
+                skills.log(agent.bot, message);
+                return message;
+            }
+        }, false, -1, { returnOnInterrupt: true })
     },
     {
         name: '!useOn',

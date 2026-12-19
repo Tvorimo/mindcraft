@@ -126,16 +126,18 @@ From the repository root:
 node --test test/schematic/config.test.mjs
 node --test test/schematic/catalog.test.mjs
 node --test test/schematic/nbt.test.mjs
+node --test test/schematic/commands.test.mjs
 npm run test:schematic
 make help
 make test-schematic
 ```
 
-The existing `npm run test:schematic` and `make test-schematic` remain the
-configuration/registry foundation runner; the catalogue test is invoked
-directly with Node as shown above. The existing `npm test`,
-`npm run test:agent`, and `npm run test:all` commands remain unchanged. These
-focused tests require no Minecraft server or API key.
+`npm test`, `npm run test:schematic`, `npm run test:agent`, and
+`npm run test:all` include the nested `test/schematic/*.test.mjs` suite.
+`npm run test:agent` then continues into its existing live-world agent tests;
+those still need the configured Minecraft world. The nested synthetic tests
+require no Minecraft server or API key, and their pass does not replace or imply
+the live-world checks.
 
 ## Diagnostic symmetry
 
@@ -207,6 +209,50 @@ death, disconnect, respawn, or changed world identity invalidates the handle.
 Unconfirmed edits and cleanup failures invalidate recovery and remain reported
 as failures. Temporary-interruption classification is supplied by the caller;
 there is no detached retry loop or automatic revival of cancelled work.
+
+## Agent commands
+
+`!listSchematics` and `!buildSchematic` are registered in the existing agent
+query/action lists. Listing prints the resolved content directory, exact
+`<pack>/<schematic>@<release>` entries, selected format, and catalogue warning
+codes. With no content it reports an empty catalogue plus `missing-directory`;
+it does not invoke a compiler or search another pack.
+
+`!buildSchematic` takes `pack` and `name` from the catalogue and accepts an
+optional `format` (`sponge` or `mcedit`) when more than one format matches. The
+runtime selects only the bot's exact active Java release; there is no version,
+pack, or format fallback. It loads the selected file from the same
+`SCHEMATICS_DIR` configured above, uses the explicit `big` NBT encoding, runs
+the selected-format reader and active-registry checks, and plans around the
+bot's floored current position. It never compiles, imports source blueprints,
+or changes the content directory. File input is bounded to 32 MiB and opened
+without following a final-component symlink.
+
+Reader warnings (including uncertain legacy metadata fallback) are printed with
+their structured warning code. Unsupported MCEdit mappings, absent canonical
+`schematicStates`, unknown state/property data, unavailable materials, unsafe
+sites, and placement mismatches report failure rather than guessing. The
+non-cheat adapter uses one direct Mineflayer placement at a time and does not
+clear a changed or obstructed target; stateful blocks that the connected server
+places differently from the requested state fail final state verification.
+Creative/cheat placement and survival inventory/support requirements still
+depend on the connected bot and server. These safeguards are not a gameplay
+ownership classifier and do not prove visual fidelity or vanilla neighbor
+physics.
+
+An eligible hostile-combat, fire/lava, low-oxygen, or severe-recent-damage
+interruption can retain the original source, origin, options, and confirmed
+cells after cleanup. Repeating `!buildSchematic` with the same pack and name
+resumes that in-memory operation after fresh validation; changing the selection
+starts a replacement. `!stop`, another action, death, disconnect, or respawn
+cancels pending work. No background recovery or cancelled-operation revival is
+used. The classifier is deliberately based on observable bot state and may
+decline recovery when the cause is ambiguous.
+
+The synthetic integration test verifies catalogue discovery, command dispatch,
+one-cell execution, eligible interruption/resumption, and explicit recovery
+cancellation without a live Minecraft server. It is not evidence of live
+placement, physics, or visual fidelity.
 
 Focused recovery verification:
 
