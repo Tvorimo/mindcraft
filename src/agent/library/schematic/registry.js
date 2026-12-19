@@ -1,4 +1,5 @@
 const EXACT_JAVA_RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?(?![\s\S])/;
+const ACTIVE_REGISTRY_ADAPTERS = new WeakSet();
 
 /** Accept canonical numeric Java release numbers, not aliases, snapshots, or protocol versions. */
 export function requireExactJavaRelease(version) {
@@ -17,7 +18,7 @@ export function createActiveRegistryAdapter(bot) {
         throw new TypeError('active bot registry required');
     }
 
-    return Object.freeze({
+    const adapter = Object.freeze({
         release,
         registry,
         getBlockByName(name) {
@@ -33,4 +34,11 @@ export function createActiveRegistryAdapter(bot) {
                 : undefined;
         },
     });
+    ACTIVE_REGISTRY_ADAPTERS.add(adapter);
+    return adapter;
+}
+
+/** True only for adapters created from an active bot's exact registry object. */
+export function isActiveRegistryAdapter(adapter) {
+    return ACTIVE_REGISTRY_ADAPTERS.has(adapter);
 }

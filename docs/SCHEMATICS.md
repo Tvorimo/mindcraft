@@ -99,6 +99,18 @@ active-registry adapter retains the connected bot's `version` and canonical
 `bot.registry` object; it does not import another release registry or use a
 hardcoded supported-version list.
 
+Transforms accept only an adapter created from that active bot and require an
+exact version match. The injected canonical block definitions must provide a
+bounded `schematicStates` table (`{ stateId, properties }` entries) whose IDs
+resolve back to the same `blocksByStateId` definition. Invariant properties and
+the coupled door `hinge` property must be explicitly classified on the block
+definition; facing, axes, and cardinal connection keys use their named
+direction semantics. Unknown states and properties fail closed—block names are
+never used to guess semantics. Rotations (`rotate90`, `rotate180`, `rotate270`)
+and reflections (`reflectX`, `reflectZ`) operate on every cell, including air,
+with a one-million-cell bound. Focused transform tests use synthetic registries
+and do not establish coverage for a real Java release or live placement.
+
 ## Prerequisites and checks
 
 The focused configuration/registry and catalogue tests use only the built-in
