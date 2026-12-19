@@ -177,11 +177,42 @@ run immediately before any later mutation. It freshly checks world identity,
 interruption, all selected cell states and attached data, and the conservative
 protected-state checks; changed or unsafe evidence rejects the candidate. A
 successful plan or revalidation is not mutation authority and this module does
-not clear blocks. Block identifiers cannot establish whether ordinary natural
-terrain was player-placed, and the protected-name heuristic is not a complete
-ownership or gameplay-safety classifier. A future executor must use a narrowly
-bounded, explicitly justified clearing policy and revalidate its own authority;
-no live placement, physics, or visual-fidelity claim follows from planner tests.
+not clear blocks. Block identifiers cannot establish whether ordinary terrain
+was player-placed, and the protected-name heuristic is not a complete ownership
+or gameplay-safety classifier. No live placement, physics, or visual-fidelity
+claim follows from planner tests.
+
+## Balanced execution and recovery
+
+`executeBalancedSchematic(bot, schematic, options)` consumes a complete
+transformed plan, freshly revalidates its exact volume immediately before edits,
+then serializes single-cell `placeCell` calls in plan order. The executor does
+not dig, remove, or replace obstructions: each target must already be air or the
+exact requested state. Unknown/unloaded states, block entities, protected
+content, and any other obstruction fail closed. This intentionally avoids
+guessing natural-versus-player provenance; clearing such content requires a
+separately justified safety policy and is not available in this runtime slice.
+The adapter owns the actual placement primitive, but receives only a plan cell;
+it must not start parallel builder or inventory work. `settle` may wait for the
+adapter's operation to settle, and the executor confirms each resulting state
+and the final build volume. This is bounded local checking, not a Minecraft
+physics simulator or a promise about neighbor effects outside the planned cells.
+
+Only one executor operation per bot can be active. Cleanup runs before an
+eligible interruption can be returned. Recovery is an opaque in-memory handle
+bound to the original source identity, origin, world/dimension, options, and
+confirmed completed cells; resume uses the retained plan and requires fresh
+site validation. Call `cancelSchematicExecution` for explicit stop/replacement;
+death, disconnect, respawn, or changed world identity invalidates the handle.
+Unconfirmed edits and cleanup failures invalidate recovery and remain reported
+as failures. Temporary-interruption classification is supplied by the caller;
+there is no detached retry loop or automatic revival of cancelled work.
+
+Focused recovery verification:
+
+```sh
+node --test test/schematic/recovery.test.mjs
+```
 
 Focused planner verification:
 

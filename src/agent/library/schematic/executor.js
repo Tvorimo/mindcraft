@@ -1,0 +1,266 @@
+import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
+    schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent, revalidateBalancedSchematicSite } from './site-validation.js';
+import { planBalancedSchematicSite } from './planner.js';
+import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
+    describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
+    invalidateSchematicRecovery, schematicRecoveryError, setSchematicRecoveryEligible,
+    snapshotSchematicRecoveryOptions } from './recovery.js';
+
+const activeOperations = new WeakMap();
+
+function executionError(code, message) {
+    return Object.assign(new Error(message), { code });
+}
+
+function updateCandidateSnapshot(candidate, index, snapshot) {
+    const snapshots = [...candidate.site.snapshots];
+    snapshots[index] = snapshot;
+    const site = Object.freeze({ ...candidate.site, snapshots: Object.freeze(snapshots) });
+    return Object.freeze({ ...candidate, site });
+}
+
+function defaultCleanup(bot) {
+    bot.stopDigging?.();
+    if (typeof bot.pathfinder?.setGoal === 'function') bot.pathfinder.setGoal(null);
+    else bot.pathfinder?.stop?.();
+}
+
+function requestStop(operation) {
+    try { operation.stop(); } catch (error) { operation.stopErrors.push(error); }
+}
+
+function aggregate(primary, cleanup) {
+    if (primary !== undefined && cleanup !== undefined) {
+        return new AggregateError([primary, cleanup], 'Schematic operation and cleanup both failed');
+    }
+    return primary ?? cleanup;
+}
+
+function validateRecovery(handle, { bot, sourceIdentity, options }) {
+    const record = getSchematicRecoveryRecord(handle);
+    if (!record || record.bot !== bot || record.invalidated || !record.eligible) {
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery is missing, cancelled, or no longer eligible');
+    }
+    let suppliedOptions;
+    try { suppliedOptions = snapshotSchematicRecoveryOptions(options); }
+    catch {
+        invalidateSchematicRecovery(handle, 'replacement');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery options are invalid');
+    }
+    if (record.sourceIdentity !== sourceIdentity || JSON.stringify(record.options) !== JSON.stringify(suppliedOptions)) {
+        invalidateSchematicRecovery(handle, 'replacement');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic source or placement options changed; recovery was invalidated');
+    }
+    if (record.world !== record.identity.world || !isSchematicAttemptIdentityCurrent(bot, record.identity)) {
+        invalidateSchematicRecovery(handle, 'world-transition');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery cannot cross a world, dimension, connection, or entity transition');
+    }
+    return record;
+}
+
+/**
+ * Execute one transformed plan. The caller supplies the single-cell placement
+ * adapter; this module never performs inventory writes or digs obstructions.
+ * World edits are restricted to the exact plan cell passed to placeCell.
+ */
+export async function executeBalancedSchematic(bot, schematic, {
+    sourceIdentity = schematic,
+    options = {},
+    recovery = null,
+    Vec3Class,
+    placeCell,
+    settle = async () => {},
+    cleanup = defaultCleanup,
+    stop = () => {},
+    plan = planBalancedSchematicSite,
+    planOptions = {},
+    isInterrupted = () => Boolean(bot?.interrupt_code),
+    isTemporaryInterruption = () => false,
+    now,
+    yieldControl,
+    maxWorldReads,
+    maxDurationMs,
+} = {}) {
+    if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
+    if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
+        throw new TypeError('vector implementation and one-cell placement adapter are required');
+    }
+    if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' || typeof plan !== 'function' ||
+        typeof isInterrupted !== 'function' || typeof isTemporaryInterruption !== 'function') {
+        throw new TypeError('execution lifecycle callbacks must be functions');
+    }
+    if (activeOperations.has(bot)) {
+        const active = activeOperations.get(bot);
+        active.cancelled = true;
+        active.reason = 'replacement';
+        requestStop(active);
+        invalidateBotSchematicRecoveries(bot, 'replacement');
+        throw executionError('SCHEMATIC_OPERATION_BUSY', 'A schematic operation is already active for this bot; the previous request was cancelled');
+    }
+
+    let record;
+    if (recovery) {
+        record = validateRecovery(recovery, { bot, sourceIdentity, options });
+    } else {
+        // A new request is a replacement, not an implicit continuation.
+        invalidateBotSchematicRecoveries(bot, 'replacement');
+    }
+
+    const operation = { bot, stop, stopErrors: [], cancelled: false, reason: null, uncertainEdit: false, cleanupStarted: false };
+    activeOperations.set(bot, operation);
+    let handle = recovery;
+    let candidate = record?.candidate ?? null;
+    let identity = record?.identity ?? null;
+    let primaryError;
+    let outcome;
+
+    const check = () => {
+        if (operation.cancelled) throw executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${operation.reason ?? 'cancelled'}`);
+        assertSchematicAttemptCurrent(bot, identity, isInterrupted);
+        if (record?.invalidated) throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated');
+    };
+    const clean = async () => {
+        if (operation.cleanupStarted) return;
+        operation.cleanupStarted = true;
+        requestStop(operation);
+        const failures = [];
+        try { await cleanup({ bot, recovery: handle, reason: operation.reason ?? outcome?.status ?? primaryError?.code ?? 'finished' }); }
+        catch (error) { failures.push(error); }
+        failures.unshift(...operation.stopErrors);
+        if (failures.length > 1) throw new AggregateError(failures, 'Schematic cleanup failed');
+        if (failures.length === 1) throw failures[0];
+    };
+
+    try {
+        if (recovery) {
+            // Reuse the retained operation and its exact transformed plan only.
+            if (record.candidate !== candidate || record.origin.x !== candidate.site.plan.origin.x ||
+                record.origin.y !== candidate.site.plan.origin.y || record.origin.z !== candidate.site.plan.origin.z) {
+                throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Retained schematic origin or plan identity changed');
+            }
+        } else {
+            identity = captureSchematicAttemptIdentity(bot);
+            candidate = await plan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
+                isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
+                ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
+            if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true) {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete balanced candidate can be executed');
+            }
+            handle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity, options });
+            record = getSchematicRecoveryRecord(handle);
+        }
+
+        check();
+        const validationOptions = { Vec3Class, isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
+            ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
+        const fresh = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+        check();
+        for (let index = 0; index < candidate.site.plan.cells.length; index++) {
+            const cell = candidate.site.plan.cells[index];
+            const existing = fresh.snapshots[index];
+            const placeIntoAir = !schematicAirNames.has(cell.name) && schematicAirNames.has(existing.name);
+            if (!schematicCellMatches(existing, cell) && !placeIntoAir) {
+                throw executionError('SCHEMATIC_SITE_UNSAFE',
+                    `Refusing to clear or replace an obstruction with uncertain provenance at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+        }
+        candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
+        record.candidate = candidate;
+
+        // Stable x-fastest plan order already visits lower layers before upper layers.
+        for (const cell of candidate.site.plan.cells) {
+            check();
+            if (record.completed.has(cell.index)) continue;
+
+            const current = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+            check();
+            for (let index = 0; index < candidate.site.plan.cells.length; index++) {
+                const expected = candidate.site.plan.cells[index];
+                const observed = current.snapshots[index];
+                const placeIntoAir = !schematicAirNames.has(expected.name) && schematicAirNames.has(observed.name);
+                if (!schematicCellMatches(observed, expected) && !placeIntoAir) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'The build volume changed; execution stopped without clearing uncertain content');
+                }
+            }
+            if (schematicCellMatches(current.snapshots[cell.index], cell)) {
+                addCompletedSchematicWork(handle, cell.index);
+                continue;
+            }
+
+            operation.uncertainEdit = true;
+            await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class,
+                sourceIdentity, options: record.options, recovery: handle }));
+            if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Schematic edit was cancelled or world identity changed before confirmation');
+            }
+            await settle({ bot, cell, position: cell.position, recovery: handle });
+            if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Schematic edit could not be confirmed after settling');
+            }
+            const placedBlock = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z));
+            const placedSnapshot = captureSchematicBlockState(bot, placedBlock, cell.position);
+            if (!schematicCellMatches(placedSnapshot, cell)) {
+                throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+            candidate = updateCandidateSnapshot(candidate, cell.index, placedSnapshot);
+            record.candidate = candidate;
+            addCompletedSchematicWork(handle, cell.index);
+            operation.uncertainEdit = false;
+        }
+
+        const finalValidation = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+        check();
+        if (finalValidation.snapshots.some((snapshot, index) => !schematicCellMatches(snapshot, candidate.site.plan.cells[index]))) {
+            throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
+        }
+        outcome = Object.freeze({ status: 'completed', recovery: null,
+            completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)) });
+        await clean();
+        check();
+        consumeSchematicRecovery(handle);
+        return outcome;
+    } catch (error) {
+        primaryError = error;
+        const interrupted = error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !operation.cancelled &&
+            !record?.invalidated && !operation.uncertainEdit && isSchematicAttemptIdentityCurrent(bot, identity);
+        if (interrupted) {
+            let temporary = false;
+            try { temporary = isTemporaryInterruption({ bot, error, recovery: handle, completedWork: record?.completed.size ?? 0 }) === true; }
+            catch (classificationError) { primaryError = new AggregateError([error, classificationError], 'Interruption classification failed'); }
+            if (temporary && primaryError === error) {
+                try {
+                    await clean();
+                    if (operation.cancelled || record?.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated during cleanup');
+                    }
+                    if (!setSchematicRecoveryEligible(handle, true)) throw new Error('World lifecycle events are not sufficiently observable for safe recovery');
+                    outcome = Object.freeze({ status: 'interrupted', recovery: handle,
+                        completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)) });
+                    return outcome;
+                } catch (cleanupError) {
+                    primaryError = aggregate(error, cleanupError);
+                }
+            }
+        }
+        if (handle) invalidateSchematicRecovery(handle, operation.cancelled ? operation.reason ?? 'cancelled' : 'failed');
+        try { await clean(); } catch (cleanupError) { primaryError = aggregate(primaryError, cleanupError); }
+        throw primaryError;
+    } finally {
+        if (activeOperations.get(bot) === operation) activeOperations.delete(bot);
+    }
+}
+
+/** Explicitly cancel an active or pending operation; cancellation is never resumable. */
+export function cancelSchematicExecution(bot, recovery = null, reason = 'explicit-stop') {
+    const operation = activeOperations.get(bot);
+    if (operation) {
+        operation.cancelled = true;
+        operation.reason = reason;
+        requestStop(operation);
+    }
+    if (recovery) invalidateSchematicRecovery(recovery, reason);
+    else invalidateBotSchematicRecoveries(bot, reason);
+    return Boolean(operation || recovery || describeSchematicRecovery(recovery));
+}
+
+export { describeSchematicRecovery } from './recovery.js';
