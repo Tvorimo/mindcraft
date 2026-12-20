@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { createActiveRegistryAdapter } from '../../src/agent/library/schematic/registry.js';
 import { parseBoundedNbt } from '../../src/agent/library/schematic/nbt.js';
 import { readValidatedSchematicTree } from '../../src/agent/library/schematic/readers.js';
@@ -168,4 +170,45 @@ test('no-anchor transformed grids retain the existing transformed minimum corner
         assert.equal(Math.min(...transformed.cells.map((cell) => cell.position.y)), target.y);
         assert.equal(Math.min(...transformed.cells.map((cell) => cell.position.z)), target.z);
     }
+});
+
+test('balanced relocation preserves rotated authored anchor and Offset coordinates', async () => {
+    const validated = await readSponge();
+    const registry = activeRegistry();
+    const target = { x: 40, y: 70, z: -12 };
+    const transformed = transformSchematic({ version: '1.21.6', size: { x: 3, y: 2, z: 2 },
+        cells: canonicalCells(validated, registry), offset: { x: 2, y: -1, z: 3 },
+        anchor: { x: 1, y: 0, z: 1 } }, { registry: registry.adapter, operations: ['rotate90'], origin: target });
+    assert.notDeepEqual(transformed.origin, target);
+
+    const chest = { name: 'chest' };
+    registry.registry.blocksByName.chest = chest;
+    registry.registry.blocksByStateId[5] = chest;
+    const key = ({ x, y, z }) => `${x},${y},${z}`;
+    const makeBlock = (cell) => ({ name: cell.name, stateId: cell.stateId, diggable: true,
+        boundingBox: cell.name === 'air' ? 'empty' : 'block', getProperties: () => cell.properties });
+    const air = makeBlock({ name: 'air', stateId: 0, properties: {} });
+    const world = new Map();
+    const blocked = { x: transformed.origin.x + transformed.size.x - 1, y: transformed.origin.y, z: transformed.origin.z };
+    world.set(key(blocked), makeBlock({ name: 'chest', stateId: 5, properties: {} }));
+    const bot = new EventEmitter();
+    Object.assign(bot, { world: {}, game: { dimension: 'overworld' }, _client: new EventEmitter(), entity: {},
+        version: '1.21.6', registry: registry.registry, health: 20, blockAt: (position) => world.get(key(position)) ?? air });
+    class Vec3 { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
+    const writes = [];
+    const result = await executeSchematic(bot, transformed, {
+        Vec3Class: Vec3, config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', threshold: 32 },
+        placeCell: ({ cell, position }) => {
+            assert.deepEqual(cell.position, position);
+            writes.push(key(position));
+            world.set(key(position), makeBlock(cell));
+        },
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.origin, { x: transformed.origin.x - 1, y: transformed.origin.y, z: transformed.origin.z });
+    assert.deepEqual(writes, transformed.cells.filter((cell) => cell.name !== 'air').map((cell) =>
+        key({ x: cell.position.x - 1, y: cell.position.y, z: cell.position.z })));
+    assert.equal(world.get(key(blocked)).name, 'chest');
 });

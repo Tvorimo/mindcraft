@@ -1,7 +1,7 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
     planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
-    schematicCellSatisfied } from './site-validation.js';
+    schematicCellSatisfied, selectedSchematicPosition } from './site-validation.js';
 import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
 import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
@@ -26,8 +26,7 @@ function updateCandidateSnapshot(candidate, index, snapshot) {
 }
 
 function selectedOrigin(candidate) {
-    const { origin } = candidate.site.plan;
-    return Object.freeze({ x: origin.x + candidate.dx, y: origin.y, z: origin.z + candidate.dz });
+    return selectedSchematicPosition(candidate.site.plan.origin, candidate);
 }
 
 function sameSnapshot(left, right) {
@@ -171,8 +170,9 @@ async function executeSchematicMode(bot, schematic, {
             throw executionError('SCHEMATIC_CONTINUATION_INVALID', 'A remembered continuation cannot revive a live recovery handle');
         } else if (recovery) {
             // Reuse the retained operation and its exact transformed plan only.
-            if (record.candidate !== candidate || record.origin.x !== candidate.site.plan.origin.x ||
-                record.origin.y !== candidate.site.plan.origin.y || record.origin.z !== candidate.site.plan.origin.z) {
+            const origin = selectedOrigin(candidate);
+            if (record.candidate !== candidate || record.origin.x !== origin.x ||
+                record.origin.y !== origin.y || record.origin.z !== origin.z) {
                 throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Retained schematic origin or plan identity changed');
             }
         } else if (continuationCandidate) {
@@ -264,12 +264,12 @@ async function executeSchematicMode(bot, schematic, {
             const placeIntoAir = !schematicAirNames.has(cell.name) && schematicAirNames.has(existing.name);
             if (schematicCellMatches(existing, cell) || placeIntoAir) continue;
             if (isClearableSiteObstruction(existing)) {
-                clearable.push(Object.freeze({ index, position: cell.position, name: existing.name }));
+                clearable.push(Object.freeze({ index, position: existing.position, name: existing.name }));
                 continue;
             }
             {
                 throw executionError('SCHEMATIC_SITE_UNSAFE',
-                    `Preflight rejected an unavailable, protected, unclassified, or non-allowlisted obstruction at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    `Preflight rejected an unavailable, protected, unclassified, or non-allowlisted obstruction at ${existing.position.x},${existing.position.y},${existing.position.z}`);
             }
         }
         if (clearable.length > 0) {
@@ -338,7 +338,9 @@ async function executeSchematicMode(bot, schematic, {
         record.candidate = candidate;
 
         // Stable x-fastest plan order already visits lower layers before upper layers.
-        for (const cell of candidate.site.plan.cells) {
+        for (const plannedCell of candidate.site.plan.cells) {
+            const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
+                position: selectedSchematicPosition(plannedCell.position, candidate) });
             check();
             if (record.completed.has(cell.index)) continue;
 

@@ -53,6 +53,18 @@ function frozenPosition(position, label) {
     return Object.freeze({ x: position.x, y: position.y, z: position.z });
 }
 
+/** Apply a candidate's horizontal displacement to an already-transformed position once. */
+export function selectedSchematicPosition(position, candidate) {
+    if (!position || !Number.isSafeInteger(candidate?.dx) || !Number.isSafeInteger(candidate?.dz)) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Selected site coordinates are invalid');
+    }
+    const selected = { x: position.x + candidate.dx, y: position.y, z: position.z + candidate.dz };
+    if (![selected.x, selected.y, selected.z].every(Number.isSafeInteger)) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Selected site coordinates exceed safe bounds');
+    }
+    return Object.freeze(selected);
+}
+
 /** Copy and validate the complete transformed-volume plan before reading the world. */
 export function snapshotSchematicPlan(schematic) {
     if (!schematic || typeof schematic !== 'object' || Array.isArray(schematic)) {
@@ -408,8 +420,7 @@ export async function revalidateBalancedSchematicSite(bot, candidate, {
         check();
         if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh site validation exceeded the world-read budget');
         const cell = site.plan.cells[index];
-        const position = { x: cell.position.x + candidate.dx, y: cell.position.y, z: cell.position.z + candidate.dz };
-        if (![position.x, position.y, position.z].every(Number.isSafeInteger)) throw siteError('SCHEMATIC_SITE_UNSAFE', 'Selected site coordinates exceed safe bounds');
+        const position = selectedSchematicPosition(cell.position, candidate);
         reads++;
         let block;
         try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { describeSchematicRecovery, executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
@@ -116,6 +116,106 @@ test('balanced dispatch keeps reviewed clearing behind complete preflight and ex
     }), { code: 'SCHEMATIC_SITE_UNSAFE' });
     assert.deepEqual(protectedSite.digs, []);
     assert.deepEqual(protectedSite.placed, []);
+});
+
+test('balanced two-cell placement applies selected X or Z relocation exactly once', async (t) => {
+    for (const scenario of [
+        { name: 'negative X', extraBlock: null, origin: { x: -1, y: 64, z: 0 }, targets: ['-1,64,0', '0,64,0'] },
+        { name: 'negative Z', extraBlock: '-1,64,0', origin: { x: 0, y: 64, z: -1 }, targets: ['0,64,-1', '1,64,-1'] },
+    ]) {
+        await t.test(scenario.name, async () => {
+            const f = fixture(['stone', 'stone']);
+            f.world.set('1,64,0', block('chest'));
+            if (scenario.extraBlock) f.world.set(scenario.extraBlock, block('chest'));
+            const writes = [];
+            const settles = [];
+            let readsAtSelection;
+            const result = await executeSchematic(f.bot, f.schematic, {
+                ...f.common, config: {},
+                placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', selection: 'first_valid' },
+                onSiteSelected: () => { readsAtSelection = f.reads.length; },
+                placeCell: ({ cell, position }) => {
+                    assert.deepEqual(cell.position, position);
+                    writes.push(key(position));
+                    f.world.set(key(position), block(cell.name));
+                },
+                settle: ({ cell, position }) => {
+                    assert.deepEqual(cell.position, position);
+                    settles.push(key(position));
+                },
+            });
+            assert.equal(result.status, 'completed');
+            assert.deepEqual(result.origin, scenario.origin);
+            assert.deepEqual(writes, scenario.targets);
+            assert.deepEqual(settles, scenario.targets);
+            assert.ok(f.reads.slice(readsAtSelection).every((position) => scenario.targets.includes(position)));
+            assert.equal(f.world.get('1,64,0').name, 'chest');
+        });
+    }
+});
+
+test('balanced relocation clears, places and confirms only the selected footprint, including after recovery', async () => {
+    const f = fixture(['stone', 'stone']);
+    f.world.set('1,64,0', block('chest'));
+    f.world.set('-1,64,0', block('short_grass'));
+    const writes = [];
+    const confirmations = [];
+    let selected;
+    const execution = {
+        ...f.common,
+        config: {},
+        placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', selection: 'first_valid' },
+        onSiteSelected: ({ origin }) => { selected = origin; },
+        digObstruction: ({ cell, position }) => {
+            assert.deepEqual(cell.position, position);
+            writes.push(['dig', key(position)]);
+            f.world.set(key(position), block('air'));
+        },
+        placeCell: ({ cell, position }) => {
+            assert.deepEqual(cell.position, position);
+            writes.push(['place', key(position)]);
+            f.world.set(key(position), block(cell.name));
+        },
+        settle: ({ cell, position }) => {
+            assert.deepEqual(cell.position, position);
+            confirmations.push(key(position));
+            if (confirmations.length === 1) f.bot.interrupt_code = true;
+        },
+        isTemporaryInterruption: () => true,
+    };
+
+    const interrupted = await executeSchematic(f.bot, f.schematic, execution);
+    assert.equal(interrupted.status, 'interrupted');
+    assert.deepEqual(selected, { x: -1, y: 64, z: 0 });
+    assert.deepEqual(interrupted.origin, selected);
+    assert.deepEqual(describeSchematicRecovery(interrupted.recovery).origin, selected);
+    assert.deepEqual(interrupted.completedWork, [0]);
+    f.bot.interrupt_code = false;
+    const result = await executeSchematic(f.bot, f.schematic, { ...execution, recovery: interrupted.recovery });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.origin, selected);
+    assert.deepEqual(result.completedWork, [0, 1]);
+    assert.deepEqual(writes, [['dig', '-1,64,0'], ['place', '-1,64,0'], ['place', '0,64,0']]);
+    assert.deepEqual(confirmations, ['-1,64,0', '0,64,0']);
+    assert.equal(f.world.get('1,64,0').name, 'chest');
+    assert.equal(f.world.has('-2,64,0'), false);
+});
+
+test('balanced relocation reports the selected obstruction position for consent', async () => {
+    const f = fixture(['stone', 'stone']);
+    f.world.set('1,64,0', block('chest'));
+    f.world.set('-1,64,0', block('short_grass'));
+    let reviewed;
+    const result = await executeBalancedSchematic(f.bot, f.schematic, {
+        ...f.common,
+        planOptions: { radius: 1, strategy: 'all' },
+        requestClearConsent: ({ obstructions }) => { reviewed = obstructions; return true; },
+    });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(reviewed.map(({ position }) => key(position)), ['-1,64,0']);
+    assert.deepEqual(f.digs, ['-1,64,0']);
+    assert.equal(f.world.get('1,64,0').name, 'chest');
 });
 
 test('raise dispatch fails closed before inspection or mutation until its planner exists', async () => {

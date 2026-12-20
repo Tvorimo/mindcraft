@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeBalancedSiteMismatch, schematicCellMatches,
-    snapshotSchematicPlan } from './site-validation.js';
+    selectedSchematicPosition, snapshotSchematicPlan } from './site-validation.js';
 
 const MAX_WORLD_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
@@ -185,10 +185,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
                 throw planningError('SCHEMATIC_SITE_BUDGET', 'Balanced search exceeded its world-read budget; no site was selected');
             }
             const cell = plan.cells[index];
-            const position = { x: cell.position.x + offset.dx, y: cell.position.y, z: cell.position.z + offset.dz };
-            if (![position.x, position.y, position.z].every(Number.isSafeInteger)) {
-                throw planningError('SCHEMATIC_SITE_UNSAFE', 'Balanced candidate coordinates exceed safe integer bounds');
-            }
+            const position = selectedSchematicPosition(cell.position, offset);
             let block;
             reads++;
             try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }

@@ -1,3 +1,5 @@
+import { selectedSchematicPosition } from './site-validation.js';
+
 const records = new WeakMap();
 const pendingByBot = new WeakMap();
 
@@ -111,7 +113,7 @@ export function createSchematicRecovery({ bot, sourceIdentity, candidate, identi
     const handle = Object.freeze(Object.create(null));
     const record = {
         handle, bot, sourceIdentity, candidate, identity,
-        origin: Object.freeze({ ...candidate.site.plan.origin }),
+        origin: selectedSchematicPosition(candidate.site.plan.origin, candidate),
         world: identity.world, dimension: identity.dimension,
         options: snapshotSchematicRecoveryOptions(options), completed: new Set(), eligible: false,
         invalidated: false, invalidationReason: null, listeners: [], lifecycleTracked: false,
