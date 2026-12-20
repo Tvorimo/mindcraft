@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { discoverSchematics, selectSchematic } from '../../src/agent/library/schematic/catalog.js';
 import { RUNTIME_ROOT } from '../../src/agent/library/schematic/config.js';
+
+const byte = (value) => Buffer.from([value & 0xff]);
+const int = (value) => { const out = Buffer.alloc(4); out.writeInt32BE(value); return out; };
+const short = (value) => { const out = Buffer.alloc(2); out.writeInt16BE(value); return out; };
+const string = (value) => {
+    const data = Buffer.from(value);
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(data.length);
+    return Buffer.concat([length, data]);
+};
+const tag = (type, name, payload) => Buffer.concat([byte(type), string(name), payload]);
+const compound = (name, children) => tag(10, name, Buffer.concat([...children, byte(0)]));
+const byteArray = (name, values) => tag(7, name, Buffer.concat([int(values.length), Buffer.from(values)]));
 
 async function createFixture(t) {
     const tempParent = path.join(RUNTIME_ROOT, 'tmp');
@@ -16,7 +30,15 @@ async function createFixture(t) {
 async function addSchematic(root, pack, name, release, extension = '.schem') {
     const file = path.join(root, pack, name, `${release}${extension}`);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, `synthetic ${pack}/${name}@${release}`);
+    const document = extension === '.schematic'
+        ? compound('', [tag(3, 'DataVersion', int(1234)), tag(2, 'Width', short(1)),
+            tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+            byteArray('Blocks', [1]), byteArray('Data', [0])])
+        : compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+            tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+            tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, 'minecraft:stone', int(0))]),
+            byteArray('BlockData', [0])]);
+    await fs.writeFile(file, document);
     return file;
 }
 

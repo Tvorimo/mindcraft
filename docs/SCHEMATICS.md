@@ -345,3 +345,27 @@ Focused planner verification:
 ```sh
 node --test test/schematic/planner.test.mjs
 ```
+
+## Milestone 4.6 regression record
+
+### Coverage audit
+
+- Compiler Sponge v2 output has focused tests for optional declared-grid anchor serialization, preserved non-zero `Offset`, and invalid anchors in the sibling compiler's [`test_compilation.py`](../../mindcraft-schems/tests/test_compilation.py). Runtime coverage in [`anchor-placement.test.mjs`](../test/schematic/anchor-placement.test.mjs) checks strict Sponge v2 parsing, both anchor/no-anchor Offset formulas, malformed metadata, third-party `.schem` fallback, and coordinate/state bijection across rotations/reflections. The compiler test file was inspected for this audit but is not run by the runtime regression command below.
+- [`commands.test.mjs`](../test/schematic/commands.test.mjs) checks native declared dimensions and no occupied-bounds display; [`planner.test.mjs`](../test/schematic/planner.test.mjs) independently checks all 12 declared cells, including air margins, through planning and site revalidation.
+- [`shopping-list.test.mjs`](../test/schematic/shopping-list.test.mjs) checks exact active-registry item identity, required/available/shortfall counts, unresolved variants/multipart states, source-state preservation, and non-mutation of inventory/world.
+- [`site-clear-consent.test.mjs`](../test/schematic/site-clear-consent.test.mjs) covers initial `clearSite: true` and one-shot yes/no confirmation, plus preflight rejection, decline/timeout/cancel, source/site/world changes, fresh per-cell reads, air verification, and interruption/recovery behavior.
+- [`ownership.test.mjs`](../test/schematic/ownership.test.mjs) checks tracked runtime paths against compiler/history/blueprint/binary ownership and confirms all aggregate npm runners include the schematic test glob.
+
+The seven guardrails were audited against the executable suite and implementation/docs: (1) local trust/no hash locks is supported by the path-ownership and transient-consent checks, but absence of every possible hash/approval mechanism is an audit, not an exhaustive test; (2) data-driven discovery is exercised by environment/config directory selection, exact-release selection, and synthetic content tests; (3) deterministic warned fallback and fail-closed security are exercised by format/registry, NBT, and site-clear tests; (4) bounded ingress and symlink rejection are exercised by NBT/catalogue tests, with no archive-ingestion subsystem claimed; (5) data-only extensibility is represented by synthetic compiler migration/pack tests, inspected but not executed here; (6) cohesive executable slices and aggregate inclusion are exercised by the schematic and ownership runners; and (7) use of the existing Node/Python/npm stack with no custom access-control registry or wrapper was verified by scope review, not by a dedicated runtime assertion. These checks do not prove complete filesystem isolation.
+
+### Offline regression results
+
+Required command, run from the runtime repository root:
+
+```sh
+npm run test:schematic && npm run test:ownership
+```
+
+- First run: `test:schematic` failed 4 of 110 cases (`environment SCHEMATICS_DIR takes precedence and catalogs synthetic packs and exact releases`, `configured relative paths resolve through the shared directory configuration`, `selection honors pack, exact release and format without fallback`, and `catalog validates each configured root and child path once`) with `Invalid NBT wire at 1: invalid root type`. Catalogue fixtures in [`catalog.test.mjs`](../test/schematic/catalog.test.mjs) wrote placeholder text where the catalogue now validates Sponge/MCEdit NBT dimensions; the chained ownership command therefore did not run. The fixture helper was corrected to generate minimal valid synthetic NBT only.
+- Rerun after that fixture-only correction: passed, `test:schematic` 110/110 (0 failed) and `test:ownership` 2/2 (0 failed).
+- The command is offline synthetic coverage only. Java is unavailable in the documented environment; live server/runtime placement was not exercised. No claim is made for real Java release support, live placement, vanilla physics, visual fidelity, or complete filesystem isolation. Ownership tests check tracked path names, not every untracked/ignored filesystem path.
