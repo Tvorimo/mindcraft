@@ -10,6 +10,7 @@ import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
 import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
     revalidateRaiseSchematicSite } from './raise-planner.js';
+import { planTerrainGradingSite } from './terrain-grading.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
@@ -286,12 +287,13 @@ async function executeSchematicMode(bot, schematic, {
         } else {
             identity = captureSchematicAttemptIdentity(bot);
         const selectedPlan = mode === 'raise' ? planRaiseSchematicSite : mode === 'destructive' ? planDestructiveSite :
+            mode === 'grading' ? planTerrainGradingSite :
             plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
             candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
             if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
-            ((mode === 'delicate' || mode === 'raise' || mode === 'destructive') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
+            ((mode === 'delicate' || mode === 'raise' || mode === 'destructive' || mode === 'grading') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
                 (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
             }
@@ -299,10 +301,10 @@ async function executeSchematicMode(bot, schematic, {
             record = getSchematicRecoveryRecord(handle);
         }
 
-        if (recovery && mode === 'destructive') {
+        if (recovery && (mode === 'destructive' || mode === 'grading')) {
             invalidateSchematicRecovery(handle, 'fresh-preflight-required');
             throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID',
-                'Destructive continuation requires a new full preflight and fresh authorization; repeat the build without a recovery handle');
+                `${mode === 'grading' ? 'Grading' : 'Destructive'} continuation requires a new full preflight; repeat the build without a recovery handle`);
         }
 
         check();
@@ -310,7 +312,7 @@ async function executeSchematicMode(bot, schematic, {
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
         const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateBalancedSchematicSite;
         const fresh = mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, validationOptions) :
-            mode === 'destructive' ? Object.freeze({ snapshots: candidate.site.snapshots }) :
+            (mode === 'destructive' || mode === 'grading') ? Object.freeze({ snapshots: candidate.site.snapshots }) :
                 await revalidate(bot, candidate, validationOptions);
         check();
         let authorizedSnapshots = record.siteClearSnapshots;
@@ -350,7 +352,7 @@ async function executeSchematicMode(bot, schematic, {
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
-            if (mode === 'destructive') continue;
+            if (mode === 'destructive' || mode === 'grading') continue;
             if (mode === 'raise') {
                 if (!schematicCellMatches(existing, cell) && !schematicAirNames.has(existing.name)) {
                     throw executionError('SCHEMATIC_SITE_UNSAFE',
@@ -423,6 +425,130 @@ async function executeSchematicMode(bot, schematic, {
             check();
             await onSiteSelected(Object.freeze({ candidate, mode, origin: selectedOrigin(candidate), options: record.options }));
             check();
+        }
+        let gradingExpected = null;
+        let gradingReadExact = null;
+        let validateGradingPlacementSupport = null;
+        if (mode === 'grading') {
+            const grading = candidate.site.grading;
+            const plan = candidate.site.plan;
+            if (!grading || typeof digObstruction !== 'function' || typeof validateDigTool !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Terrain grading requires its accepted plan and the existing safe dig/tool adapters');
+            }
+            const keyPosition = (position) => `${position.x},${position.y},${position.z}`;
+            gradingExpected = new Map(candidate.site.inspection.map((snapshot) => [keyPosition(snapshot.position), snapshot]));
+            const liveFooting = () => {
+                const feet = bot.entity?.position;
+                if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live bot footing became unverifiable during terrain grading');
+                }
+                const position = { x: Math.floor(feet.x), y: Math.floor(feet.y) - 1, z: Math.floor(feet.z) };
+                if (keyPosition(position) !== keyPosition(candidate.site.footingPosition)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Bot moved from its validated grading footing');
+                }
+                let block;
+                try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+                catch { block = null; }
+                const snapshot = captureSchematicBlockState(bot, block, position);
+                if (!sameSnapshot(snapshot, candidate.site.footing)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live bot footing changed after grading preflight');
+                }
+            };
+            gradingReadExact = (position, phase) => {
+                check();
+                liveFooting();
+                let block;
+                try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+                catch { block = null; }
+                const snapshot = captureSchematicBlockState(bot, block, position);
+                const expected = gradingExpected.get(keyPosition(position));
+                if (!expected || !sameSnapshot(snapshot, expected)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Terrain grading ${phase} target or support changed at ${position.x},${position.y},${position.z}`);
+                }
+                return { block, snapshot };
+            };
+            validateGradingPlacementSupport = (cell) => {
+                let supported = false;
+                for (const [dx, dy, dz] of [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]]) {
+                    const position = { x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz };
+                    const expected = gradingExpected.get(keyPosition(position));
+                    if (!expected) throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Grading placement support was not included in preflight at ${keyPosition(position)}`);
+                    let block;
+                    try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+                    catch { block = null; }
+                    const observed = captureSchematicBlockState(bot, block, position);
+                    if (!sameSnapshot(observed, expected)) throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Grading placement support changed at ${keyPosition(position)}`);
+                    if (observed.boundingBox === 'block') supported = true;
+                }
+                if (!supported) throw executionError('SCHEMATIC_SITE_CHANGED',
+                    `Grading placement has no verified stable adjacent support at ${keyPosition(cell.position)}`);
+            };
+            const gradeCuts = grading.cuts;
+            const gradeFills = grading.fills;
+            for (const edit of gradeCuts) {
+                const { position } = edit;
+                const { block: toolTarget } = gradingReadExact(position, 'cut');
+                for (const dependency of edit.dependencies ?? []) {
+                    gradingReadExact(dependency, 'gravity dependency');
+                }
+                if (typeof validateDigTool !== 'function' ||
+                    await validateDigTool({ bot, cell: { position }, position, block: toolTarget, sourceIdentity, options: record.options }) !== true) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Grading dig tool became unavailable at ${keyPosition(position)}`);
+                }
+                for (const dependency of edit.dependencies ?? []) {
+                    gradingReadExact(dependency, 'gravity dependency');
+                }
+                const { block, snapshot } = gradingReadExact(position, 'cut');
+                const journalIndex = recordSchematicEdit(handle, { position, kind: 'dig', expectedBefore: snapshot,
+                    expectedAfter: Object.freeze({ kind: 'air' }) });
+                operation.uncertainEdit = true;
+                await digObstruction(Object.freeze({ bot, cell: { position }, position, block, sourceIdentity,
+                    options: record.options, recovery: handle, grading: true }));
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain-grading cut was interrupted or the world identity changed');
+                }
+                let after;
+                try { after = captureSchematicBlockState(bot, bot.blockAt(new Vec3Class(position.x, position.y, position.z)), position); }
+                catch { after = null; }
+                if (!after || !schematicAirNames.has(after.name)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Terrain-grading cut postcondition was not air at ${keyPosition(position)}`);
+                }
+                completeSchematicEdit(handle, journalIndex, after);
+                gradingExpected.set(keyPosition(position), after);
+                const planIndex = plan.cells.findIndex((cell) => keyPosition(cell.position) === keyPosition(position));
+                if (planIndex >= 0) candidate = updateCandidateSnapshot(candidate, planIndex, after);
+                operation.uncertainEdit = false;
+            }
+            for (const edit of gradeFills) {
+                const { position, cell } = edit;
+                const { snapshot: before } = gradingReadExact(position, 'fill');
+                const below = { x: position.x, y: position.y - 1, z: position.z };
+                gradingReadExact(below, 'fill support');
+                const journalIndex = recordSchematicEdit(handle, { position, kind: 'place', expectedBefore: before,
+                    expectedAfter: Object.freeze({ kind: 'cell', name: cell.name, stateId: cell.stateId, properties: cell.properties }) });
+                operation.uncertainEdit = true;
+                await placeCell(Object.freeze({ bot, cell, position, Vec3Class, sourceIdentity,
+                    options: record.options, recovery: handle, grading: true }));
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain-grading fill was interrupted or the world identity changed');
+                }
+                await settle({ bot, cell, position, recovery: handle });
+                let after;
+                try { after = captureSchematicBlockState(bot, bot.blockAt(new Vec3Class(position.x, position.y, position.z)), position); }
+                catch { after = null; }
+                if (!after || after.name !== cell.name || after.stateId !== cell.stateId ||
+                    JSON.stringify(after.properties) !== JSON.stringify(cell.properties)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Terrain-grading fill postcondition failed at ${keyPosition(position)}`);
+                }
+                completeSchematicEdit(handle, journalIndex, after);
+                gradingExpected.set(keyPosition(position), after);
+                operation.uncertainEdit = false;
+            }
+            candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site,
+                snapshots: Object.freeze(candidate.site.snapshots) }) });
+            record.candidate = candidate;
         }
         if (mode === 'destructive') {
             const plan = candidate.site.plan;
@@ -630,11 +756,11 @@ async function executeSchematicMode(bot, schematic, {
             check();
             if (record.completed.has(cell.index)) continue;
 
-            const current = mode === 'raise' ? null : await revalidate(bot, candidate, validationOptions);
+            const current = mode === 'raise' || mode === 'grading' ? null : await revalidate(bot, candidate, validationOptions);
             const raiseTarget = mode === 'raise' ? await revalidateRaiseEdit(bot, candidate,
                 { kind: 'schematic', cell, position: cell.position }, validationOptions) : null;
             check();
-            for (let index = 0; mode !== 'raise' && index < candidate.site.plan.cells.length; index++) {
+            for (let index = 0; mode !== 'raise' && mode !== 'grading' && index < candidate.site.plan.cells.length; index++) {
                 const expected = candidate.site.plan.cells[index];
                 const observed = current.snapshots[index];
                 const authorizedSnapshot = authorizedSnapshots?.[index];
@@ -652,14 +778,14 @@ async function executeSchematicMode(bot, schematic, {
                 addCompletedSchematicWork(handle, cell.index);
                 continue;
             }
-            if (mode === 'delicate' ? schematicCellSatisfied(current.snapshots[cell.index], cell) :
-                mode === 'raise' ? false :
-                schematicCellMatches(current.snapshots[cell.index], cell)) {
+            let currentSnapshot = mode === 'raise' ? raiseTarget : mode === 'grading' ?
+                gradingReadExact(cell.position, 'schematic placement').snapshot : current.snapshots[cell.index];
+            if (mode === 'delicate' ? schematicCellSatisfied(currentSnapshot, cell) :
+                mode === 'raise' ? false : schematicCellMatches(currentSnapshot, cell)) {
                 addCompletedSchematicWork(handle, cell.index);
                 continue;
             }
 
-            let currentSnapshot = mode === 'raise' ? raiseTarget : current.snapshots[cell.index];
             if (!schematicAirNames.has(currentSnapshot.name) && !schematicCellMatches(currentSnapshot, cell)) {
                 const authorizedSnapshot = authorizedSnapshots?.[cell.index];
                 if (!authorizedSnapshot || !sameSnapshot(currentSnapshot, authorizedSnapshot) ||
@@ -705,6 +831,7 @@ async function executeSchematicMode(bot, schematic, {
                 await validateDelicatePlacementSupport(bot, candidate, current.snapshots, { ...validationOptions, cellIndex: cell.index });
                 check();
             }
+            if (mode === 'grading') validateGradingPlacementSupport(cell);
 
             operation.uncertainEdit = true;
             await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class,
@@ -722,13 +849,15 @@ async function executeSchematicMode(bot, schematic, {
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
             candidate = updateCandidateSnapshot(candidate, cell.index, placedSnapshot);
+            if (mode === 'grading') gradingExpected.set(`${cell.position.x},${cell.position.y},${cell.position.z}`, placedSnapshot);
             record.candidate = candidate;
             addCompletedSchematicWork(handle, cell.index);
             operation.uncertainEdit = false;
         }
 
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, candidate, validationOptions) :
-            await revalidate(bot, candidate, validationOptions);
+            mode === 'grading' ? Object.freeze({ snapshots: candidate.site.snapshots }) :
+                await revalidate(bot, candidate, validationOptions);
         check();
         if (finalValidation.snapshots.some((snapshot, index) => !(mode === 'delicate' || mode === 'raise' ?
             schematicCellSatisfied(snapshot, candidate.site.plan.cells[index]) :
@@ -745,12 +874,13 @@ async function executeSchematicMode(bot, schematic, {
         return outcome;
     } catch (error) {
         primaryError = error;
-        if (mode === 'destructive' && error instanceof Error && record?.journal?.length) {
+        if ((mode === 'destructive' || mode === 'grading') && error instanceof Error && record?.journal?.length) {
             const completed = record.journal.filter((entry) => entry.outcome === 'completed').length;
             const uncertain = record.journal.filter((entry) => entry.outcome === 'uncertain').length;
             error.editSummary = Object.freeze({ completed, uncertain });
-            if (!String(error.message).includes('destructive edit journal:')) {
-                error.message = `${error.message} (destructive edit journal: ${completed} verified, ${uncertain} uncertain)`;
+            const label = mode === 'grading' ? 'terrain-grading edit journal' : 'destructive edit journal';
+            if (!String(error.message).includes(label)) {
+                error.message = `${error.message} (${label}: ${completed} verified, ${uncertain} uncertain)`;
             }
         }
         const interrupted = mode !== 'raise' && error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !operation.cancelled &&
@@ -765,7 +895,7 @@ async function executeSchematicMode(bot, schematic, {
                     if (operation.cancelled || record?.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
                         throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated during cleanup');
                     }
-                    if (mode === 'destructive') {
+                    if (mode === 'destructive' || mode === 'grading') {
                         const journal = describeSchematicRecovery(handle)?.journal ?? [];
                         invalidateSchematicRecovery(handle, 'fresh-preflight-required');
                         outcome = Object.freeze({ status: 'interrupted', mode, origin: selectedOrigin(candidate), recovery: null,
@@ -802,10 +932,6 @@ export function executeSchematic(bot, schematic, {
     placementOptions = {}, config, ...executionOptions
 } = {}) {
     const resolved = resolveSchematicPlacementOptions(placementOptions, config);
-    if (resolved.mode === 'grading') {
-        throw executionError('SCHEMATIC_GRADING_NOT_ENABLED',
-            'Terrain-grading execution is not enabled yet; no build, grading, or world inspection was started.');
-    }
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const recoveryOptions = { ...(executionOptions.options ?? {}), placement: resolved };
     if (resolved.mode === 'destructive') {
@@ -816,6 +942,19 @@ export function executeSchematic(bot, schematic, {
             destructiveIntent: executionOptions.destructiveIntent ?? resolved.modeSource !== 'default',
             plan: planDestructiveSite,
         }, 'destructive', true);
+    }
+    if (resolved.mode === 'grading') {
+        if (executionOptions.recovery) invalidateSchematicRecovery(executionOptions.recovery, 'fresh-preflight-required');
+        return executeSchematicMode(bot, schematic, {
+            ...executionOptions,
+            recovery: null,
+            options: recoveryOptions,
+            clearSite: false,
+            planOptions: { ...executionOptions.planOptions,
+                gradingMaxCut: resolved.gradingMaxCut, gradingMaxFill: resolved.gradingMaxFill,
+                gradingMaxReads: resolved.gradingMaxReads, gradingMaxEdits: resolved.gradingMaxEdits,
+                validateDigTool: executionOptions.validateDigTool },
+        }, 'grading', true);
     }
     if (resolved.mode === 'delicate') {
         return executeSchematicMode(bot, schematic, {

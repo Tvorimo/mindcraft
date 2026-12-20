@@ -149,11 +149,16 @@ export function addCompletedSchematicWork(handle, index) {
 export function recordSchematicEdit(handle, { position, kind, expectedBefore, expectedAfter }) {
     const record = getSchematicRecoveryRecord(handle);
     const plan = record?.candidate?.site?.plan;
+    const gradingPositions = record?.candidate?.site?.grading?.preparationPositions ?? [];
+    const inSchematic = plan?.cells.some((cell) => cell.position.x === position?.x &&
+        cell.position.y === position?.y && cell.position.z === position?.z);
+    const inGradingPlan = gradingPositions.some((candidate) => candidate.x === position?.x &&
+        candidate.y === position?.y && candidate.z === position?.z);
     if (!record || record.invalidated || !plan || !['dig', 'place'].includes(kind) ||
         !position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis])) ||
-        !plan.cells.some((cell) => cell.position.x === position.x && cell.position.y === position.y && cell.position.z === position.z) ||
+        (!inSchematic && !inGradingPlan) ||
         !expectedBefore || typeof expectedBefore !== 'object' || !expectedAfter || typeof expectedAfter !== 'object' ||
-        record.journal.length >= plan.cells.length * 2) {
+        record.journal.length >= plan.cells.length * 2 + gradingPositions.length) {
         throw recoveryError('SCHEMATIC_RECOVERY_INVALID', 'Cannot journal an edit outside the accepted schematic plan');
     }
     const entry = Object.freeze({ position: Object.freeze({ x: position.x, y: position.y, z: position.z }), kind,

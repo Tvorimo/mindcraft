@@ -321,7 +321,7 @@ test('raise dispatch fails closed before inspection or mutation until its planne
     assert.deepEqual(f.cleanupReasons, []);
 });
 
-test('destructive dispatch is enabled while grading remains fail-closed until its owner slice', async () => {
+test('destructive and grading dispatch reach their safety preflights without unsafe mutations', async () => {
     const destructive = fixture(['stone']);
     destructive.bot.entity.position = { x: 50, y: 70, z: 50 };
     destructive.world.set('50,69,50', block('stone'));
@@ -334,13 +334,13 @@ test('destructive dispatch is enabled while grading remains fail-closed until it
     assert.deepEqual(destructive.placed, [0]);
 
     const grading = fixture(['stone']);
-    assert.throws(() => executeSchematic(grading.bot, grading.schematic, {
+    await assert.rejects(executeSchematic(grading.bot, grading.schematic, {
         ...grading.common, config: {}, placementOptions: { mode: 'grading' }, clearSite: true,
-    }), (error) => error.code === 'SCHEMATIC_GRADING_NOT_ENABLED' && /not enabled yet/i.test(error.message));
+    }), (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /footing/i.test(error.message));
     assert.deepEqual(grading.reads, []);
     assert.deepEqual(grading.digs, []);
     assert.deepEqual(grading.placed, []);
-    assert.deepEqual(grading.cleanupReasons, []);
+    assert.deepEqual(grading.cleanupReasons, ['SCHEMATIC_SITE_UNSAFE']);
 });
 
 test('new site classifiers keep destructive and grading permissions separate and fail closed on hazards', () => {
