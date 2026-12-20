@@ -254,9 +254,14 @@ there is no detached retry loop or automatic revival of cancelled work.
 
 `!listSchematics` and `!buildSchematic` are registered in the existing agent
 query/action lists. Listing prints the resolved content directory, exact
-`<pack>/<schematic>@<release>` entries, selected format, and catalogue warning
-codes. With no content it reports an empty catalogue plus `missing-directory`;
-it does not invoke a compiler or search another pack.
+`<pack>/<schematic>@<release>` entries, selected format, validated native
+declared width/height/depth, and catalogue warning codes. Catalogue discovery
+uses the bounded parser and selected-format structural validator to read those
+dimensions; malformed schematic data is not listed. Dimensions are display-only:
+listing does not add duplicate file metadata, infer occupied bounds, or alter
+the full declared grid used by planner and site validation. With no content it
+reports an empty catalogue plus `missing-directory`; it does not invoke a
+compiler or search another pack.
 
 `!buildSchematic` takes `pack` and `name` from the catalogue and accepts an
 optional `format` (`sponge` or `mcedit`) when more than one format matches. The

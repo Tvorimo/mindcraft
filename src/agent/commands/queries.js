@@ -19,7 +19,8 @@ export const queryList = [
             const catalog = await discoverSchematics();
             const lines = [`COMPILED SCHEMATICS (${catalog.directory})`];
             for (const entry of catalog.entries) {
-                lines.push(`- ${entry.pack}/${entry.name}@${entry.version} (${entry.format}; ${entry.path})`);
+                const { width, height, depth } = entry.dimensions;
+                lines.push(`- ${entry.pack}/${entry.name}@${entry.version} (${entry.format}; ${width}x${height}x${depth}; ${entry.path})`);
             }
             if (catalog.entries.length === 0) lines.push('- none');
             for (const warning of catalog.warnings) {

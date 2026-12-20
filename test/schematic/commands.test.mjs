@@ -16,11 +16,15 @@ const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
 
-function syntheticSchematic() {
-    const palette = compound('Palette', [tag(3, 'minecraft:stone', int(0))]);
+function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false } = {}) {
+    const palette = compound('Palette', airMargins
+        ? [tag(3, 'minecraft:air', int(0)), tag(3, 'minecraft:stone', int(1))]
+        : [tag(3, 'minecraft:stone', int(0))]);
+    const blockData = new Array(width * height * depth).fill(0);
+    if (airMargins) blockData[Math.floor(blockData.length / 2)] = 1;
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
-        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
-        tag(3, 'PaletteMax', int(1)), palette, byteArray('BlockData', [0])]);
+        tag(2, 'Width', short(width)), tag(2, 'Height', short(height)), tag(2, 'Length', short(depth)),
+        tag(3, 'PaletteMax', int(airMargins ? 2 : 1)), palette, byteArray('BlockData', blockData)]);
 }
 
 class TestVec3 extends Vec3 {
@@ -85,7 +89,7 @@ function fakeAgent(bot) {
     };
 }
 
-async function withCatalogue(t, callback) {
+async function withCatalogue(t, callback, schematic = syntheticSchematic()) {
     const original = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-commands-'));
     t.after(async () => {
@@ -97,11 +101,11 @@ async function withCatalogue(t, callback) {
     const entryDirectory = path.join(root, 'synthetic-pack', 'test-hall');
     await fs.mkdir(entryDirectory, { recursive: true });
     const filePath = path.join(entryDirectory, '1.21.6.schem');
-    await fs.writeFile(filePath, syntheticSchematic());
+    await fs.writeFile(filePath, schematic);
     return callback({ root, filePath });
 }
 
-test('schematic commands are registered with query/action metadata and list the configured catalogue', async (t) => {
+test('schematic commands list validated native declared dimensions without occupied bounds', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const query = getCommand('!listSchematics');
         const action = getCommand('buildSchematic');
@@ -112,10 +116,18 @@ test('schematic commands are registered with query/action metadata and list the 
 
         const listed = await query.perform({});
         assert.ok(listed.includes(`${root}/synthetic-pack/test-hall/1.21.6.schem`));
-        assert.match(listed, /synthetic-pack\/test-hall@1\.21\.6 \(sponge;/);
+        assert.match(listed, /synthetic-pack\/test-hall@1\.21\.6 \(sponge; 3x2x4;/);
+        assert.doesNotMatch(listed, /occupied|bounds/i);
         const missing = await executeCommand(fakeAgent(makeBot().bot), buildCommand('buildSchematic', { pack: 'absent', name: 'hall' }));
         assert.match(missing, /Schematic build failed: schematic variant unavailable: absent\/hall@1\.21\.6/);
-    });
+    }, syntheticSchematic({ width: 3, height: 2, depth: 4, airMargins: true }));
+});
+
+test('schematic listing rejects malformed native dimensions instead of displaying unvalidated metadata', async (t) => {
+    await withCatalogue(t, async () => {
+        const query = getCommand('!listSchematics');
+        await assert.rejects(query.perform({}), /Invalid Sponge v2 schematic: Width must be a positive short dimension/);
+    }, syntheticSchematic({ width: 0 }));
 });
 
 test('catalogue-to-build command resumes only eligible recovery on the original synthetic source', async (t) => {

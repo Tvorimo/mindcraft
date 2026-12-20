@@ -156,6 +156,34 @@ test('fresh validation rechecks interruption and refuses unreadable or protected
         { code: 'SCHEMATIC_SITE_UNSAFE' });
 });
 
+test('planning and site revalidation retain the complete declared grid including air margins', async () => {
+    const size = { x: 3, y: 2, z: 2 };
+    const origin = { x: 0, y: 64, z: 0 };
+    const cells = Array.from({ length: size.x * size.y * size.z }, (_, index) => {
+        const y = Math.floor(index / (size.x * size.z));
+        const withinLayer = index % (size.x * size.z);
+        const position = { x: origin.x + withinLayer % size.x, y: origin.y + y,
+            z: origin.z + Math.floor(withinLayer / size.x) };
+        const name = index === 4 ? 'stone' : 'air';
+        return { index, position, name, stateId: definitions[name].stateId, properties: {} };
+    });
+    const observed = new Map(cells.map((cell) => [key(cell.position), block(cell.name)]));
+    const f = fixture(1, observed);
+    f.schematic = { version: '1.21.6', origin, size, cells };
+
+    const candidate = await planBalancedSchematicSite(f.bot, f.schematic, options({ radius: 0, threshold: 13 }));
+    assert.deepEqual(candidate.site.plan.size, size);
+    assert.equal(candidate.site.plan.cells.length, 12);
+    assert.deepEqual(candidate.site.plan.cells[0].position, origin);
+    assert.deepEqual(candidate.site.plan.cells.at(-1).position, { x: 2, y: 65, z: 1 });
+    assert.equal(candidate.site.snapshots.length, 12);
+    assert.equal(candidate.search.reads, 12);
+
+    const fresh = await revalidateBalancedSchematicSite(f.bot, candidate, options());
+    assert.equal(fresh.reads, 12);
+    assert.equal(f.reads.length, 24);
+});
+
 test('budgets cannot be raised above the hard runtime maxima', async () => {
     const f = fixture(1);
     await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic,

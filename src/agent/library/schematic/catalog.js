@@ -1,6 +1,10 @@
 import fs from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { resolveSchematicsDirectory } from './config.js';
+import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from './nbt.js';
+import { validateMcEditStructure, validateSpongeStructure } from './formats.js';
 import { requireExactJavaRelease } from './registry.js';
 
 const FORMAT_EXTENSIONS = Object.freeze({
@@ -49,6 +53,38 @@ function warning(code, message, directory) {
     return Object.freeze({ code, message, directory });
 }
 
+async function readSchematicFile(filePath) {
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const file = await fs.open(filePath, fsConstants.O_RDONLY | noFollow);
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile()) throw new Error('catalogue schematic path is not a regular file');
+        if (stat.size > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+        const chunks = [];
+        let total = 0;
+        while (total <= SCHEMATIC_NBT_LIMIT) {
+            const chunk = Buffer.alloc(Math.min(64 * 1024, SCHEMATIC_NBT_LIMIT + 1 - total));
+            const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+            chunks.push(chunk.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {
+        await file.close();
+    }
+}
+
+async function readDeclaredDimensions(filePath, format) {
+    const parsed = await parseBoundedNbt(await readSchematicFile(filePath), 'big');
+    const structure = format === 'sponge'
+        ? validateSpongeStructure(parsed.parsed)
+        : validateMcEditStructure(parsed.parsed);
+    const [width, height, depth] = structure.dims;
+    return Object.freeze({ width, height, depth });
+}
+
 /** Discover version-suffixed compiled files at SCHEMATICS_DIR/<pack>/<name>/<release>.<format>. */
 export async function discoverSchematics(options = {}) {
     const configuredDirectory = resolveSchematicsDirectory(options);
@@ -89,7 +125,8 @@ export async function discoverSchematics(options = {}) {
                 if (!format) continue;
                 const version = versionName.slice(0, -extension.length);
                 requireExactJavaRelease(version);
-                entries.push(Object.freeze({ pack, name, version, format, path: filePath }));
+                const dimensions = await readDeclaredDimensions(filePath, format);
+                entries.push(Object.freeze({ pack, name, version, format, path: filePath, dimensions }));
             }
         }
     }
