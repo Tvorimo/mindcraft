@@ -33,7 +33,8 @@ function sameSnapshot(left, right) {
     const leftKeys = Object.keys(left.properties).sort();
     const rightKeys = Object.keys(right.properties).sort();
     return left.name === right.name && left.stateId === right.stateId && left.attached === right.attached &&
-        left.diggable === right.diggable && left.boundingBox === right.boundingBox &&
+        left.diggable === right.diggable && left.boundingBox === right.boundingBox && left.hardness === right.hardness &&
+        JSON.stringify(left.tags) === JSON.stringify(right.tags) &&
         leftKeys.length === rightKeys.length && leftKeys.every((key, index) => key === rightKeys[index] &&
             typeof left.properties[key] === typeof right.properties[key] && left.properties[key] === right.properties[key]);
 }
@@ -503,6 +504,14 @@ export function executeSchematic(bot, schematic, {
     placementOptions = {}, config, ...executionOptions
 } = {}) {
     const resolved = resolveSchematicPlacementOptions(placementOptions, config);
+    if (resolved.mode === 'destructive') {
+        throw executionError('SCHEMATIC_DESTRUCTIVE_NOT_ENABLED',
+            'Destructive schematic execution is not enabled yet; no build, clearing, or world inspection was started.');
+    }
+    if (resolved.mode === 'grading') {
+        throw executionError('SCHEMATIC_GRADING_NOT_ENABLED',
+            'Terrain-grading execution is not enabled yet; no build, grading, or world inspection was started.');
+    }
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const recoveryOptions = { ...(executionOptions.options ?? {}), placement: resolved };
     if (resolved.mode === 'delicate') {

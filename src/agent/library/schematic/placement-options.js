@@ -9,7 +9,15 @@ export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
     step: 2,
     selection: 'first_valid',
     bisectDepth: 2,
+    gradingMaxCut: 2,
+    gradingMaxFill: 2,
+    gradingMaxReads: 4096,
+    gradingMaxEdits: 128,
 });
+
+export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
+    'delicate', 'raise', 'balanced', 'grading', 'destructive',
+]);
 
 const OPTION_DEFINITIONS = Object.freeze([
     { argument: 'mode', setting: 'schematic_placement_mode', fallback: 'mode' },
@@ -20,6 +28,10 @@ const OPTION_DEFINITIONS = Object.freeze([
     { argument: 'step', setting: 'schematic_balanced_step', fallback: 'step' },
     { argument: 'selection', setting: 'schematic_balanced_policy', fallback: 'selection' },
     { argument: 'bisectDepth', setting: 'schematic_balanced_bisect_depth', fallback: 'bisectDepth' },
+    { argument: 'gradingMaxCut', setting: 'schematic_grading_max_cut', fallback: 'gradingMaxCut' },
+    { argument: 'gradingMaxFill', setting: 'schematic_grading_max_fill', fallback: 'gradingMaxFill' },
+    { argument: 'gradingMaxReads', setting: 'schematic_grading_max_reads', fallback: 'gradingMaxReads' },
+    { argument: 'gradingMaxEdits', setting: 'schematic_grading_max_edits', fallback: 'gradingMaxEdits' },
 ]);
 
 export class SchematicPlacementOptionsError extends TypeError {
@@ -38,13 +50,9 @@ function fail(code, field, message) {
 function validateValue(argument, value, source) {
     const label = source === 'settings' ? `setting ${OPTION_DEFINITIONS.find(({ argument: key }) => key === argument).setting}` : `option ${argument}`;
     if (argument === 'mode') {
-        if (value === 'destructive') {
-            fail('SCHEMATIC_DESTRUCTIVE_NOT_ENABLED', argument,
-                'Destructive schematic placement is not yet enabled; no build or clearing was started.');
-        }
-        if (!['delicate', 'raise', 'balanced'].includes(value)) {
+        if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
             fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
-                `${label} must be delicate, raise, or balanced`);
+                `${label} must be delicate, raise, balanced, grading, or destructive`);
         }
         return;
     }
@@ -57,6 +65,10 @@ function validateValue(argument, value, source) {
         step: () => Number.isSafeInteger(value) && value >= 1 && value <= 16,
         selection: () => ['first_valid', 'exhaustive'].includes(value),
         bisectDepth: () => Number.isSafeInteger(value) && value >= 0 && value <= 3,
+        gradingMaxCut: () => Number.isSafeInteger(value) && value >= 0,
+        gradingMaxFill: () => Number.isSafeInteger(value) && value >= 0,
+        gradingMaxReads: () => Number.isSafeInteger(value) && value > 0,
+        gradingMaxEdits: () => Number.isSafeInteger(value) && value > 0,
     }[argument]();
     if (!valid) {
         const ranges = {
@@ -67,6 +79,10 @@ function validateValue(argument, value, source) {
             step: 'an integer from 1 to 16',
             selection: 'first_valid or exhaustive',
             bisectDepth: 'an integer from 0 to 3',
+            gradingMaxCut: 'a nonnegative safe integer (zero disables cutting)',
+            gradingMaxFill: 'a nonnegative safe integer (zero disables filling)',
+            gradingMaxReads: 'a positive safe integer',
+            gradingMaxEdits: 'a positive safe integer',
         };
         fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
             `${label} must be ${ranges[argument]}`);
@@ -115,5 +131,7 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
         modeSource: sources.mode,
         sources: Object.freeze(sources),
         allowsReviewedVegetationClearing: resolved.mode === 'balanced',
+        allowsDestructiveClassification: resolved.mode === 'destructive',
+        allowsGradingClassification: resolved.mode === 'grading',
     });
 }

@@ -1,7 +1,7 @@
 const settings = {
     "minecraft_version": "auto", // or specific version like "1.21.6"
     "schematics_dir": null, // optional compiled schematics directory; SCHEMATICS_DIR takes precedence
-    "schematic_placement_mode": "delicate", // delicate, raise, or balanced; destructive is not yet enabled
+    "schematic_placement_mode": "delicate", // delicate, raise, balanced, grading, or destructive
     "schematic_continuation_policy": "ask", // ask, allow, deny, or off
     "schematic_balanced_radius": 4, // integer from 0 to 16 blocks
     "schematic_balanced_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
@@ -9,6 +9,10 @@ const settings = {
     "schematic_balanced_step": 2, // integer from 1 to 16 blocks
     "schematic_balanced_policy": "first_valid", // first_valid or exhaustive
     "schematic_balanced_bisect_depth": 2, // integer from 0 to 3
+    "schematic_grading_max_cut": 2, // nonnegative cut depth in blocks; zero disables cutting
+    "schematic_grading_max_fill": 2, // nonnegative fill depth in blocks; zero disables filling
+    "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
+    "schematic_grading_max_edits": 128, // positive total cut/fill edit budget
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
     "port": 55916, // set to -1 to automatically scan for open ports
     "auth": "offline", // or "microsoft"

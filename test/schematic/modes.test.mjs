@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { describeSchematicRecovery, executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { assertSchematicEditDoesNotRemoveBotSupport, captureSchematicBlockState,
+    isSafeDestructiveSiteCell, isSafeGradingSiteCell, isSchematicBotSupportPosition } from '../../src/agent/library/schematic/site-validation.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
 }
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
-const definitions = Object.fromEntries(['air', 'cave_air', 'stone', 'short_grass', 'dirt', 'chest'].map((name, stateId) =>
+const definitions = Object.fromEntries(['air', 'cave_air', 'stone', 'short_grass', 'dirt', 'chest', 'water'].map((name, stateId) =>
     [name, { name, stateId, boundingBox: ['air', 'cave_air'].includes(name) ? 'empty' : 'block' }]));
 const registry = {
     blocksByName: definitions,
@@ -18,7 +20,7 @@ const registry = {
 function block(name) {
     const definition = definitions[name];
     if (!definition) return null;
-    return { name, stateId: definition.stateId, diggable: true,
+    return { name, stateId: definition.stateId, diggable: true, hardness: 1,
         boundingBox: ['air', 'cave_air'].includes(name) ? 'empty' : 'block', getProperties: () => ({}) };
 }
 
@@ -317,4 +319,79 @@ test('raise dispatch fails closed before inspection or mutation until its planne
     assert.deepEqual(f.digs, []);
     assert.deepEqual(f.placed, []);
     assert.deepEqual(f.cleanupReasons, []);
+});
+
+test('destructive and grading dispatch fail before any inspection or mutation until their owner slices enable them', () => {
+    for (const [mode, code] of [['destructive', 'SCHEMATIC_DESTRUCTIVE_NOT_ENABLED'],
+        ['grading', 'SCHEMATIC_GRADING_NOT_ENABLED']]) {
+        const f = fixture(['stone']);
+        assert.throws(() => executeSchematic(f.bot, f.schematic, {
+            ...f.common, config: {}, placementOptions: { mode }, clearSite: true,
+        }), (error) => error.code === code && /not enabled yet/i.test(error.message));
+        assert.deepEqual(f.reads, []);
+        assert.deepEqual(f.digs, []);
+        assert.deepEqual(f.placed, []);
+        assert.deepEqual(f.cleanupReasons, []);
+    }
+});
+
+test('new site classifiers keep destructive and grading permissions separate and fail closed on hazards', () => {
+    const f = fixture(['stone']);
+    f.bot.entity.position = { x: 50, y: 100, z: 50 };
+    const safe = captureSchematicBlockState(f.bot, block('stone'), { x: 5, y: 64, z: 5 });
+    assert.equal(isSafeDestructiveSiteCell(safe, { bot: f.bot }), true);
+    assert.equal(isSafeGradingSiteCell(safe, { bot: f.bot, naturalContext: true, continuousSupport: true }), false,
+        'material identity without registry-tag evidence is not proof of natural terrain');
+
+    const taggedDefinition = { ...definitions.stone, tags: ['minecraft:base_stone_overworld'] };
+    f.bot.registry = {
+        blocksByName: { ...definitions, stone: taggedDefinition },
+        blocksByStateId: { ...registry.blocksByStateId, [taggedDefinition.stateId]: taggedDefinition },
+    };
+    const tagged = captureSchematicBlockState(f.bot, block('stone'), { x: 5, y: 64, z: 5 });
+    assert.equal(isSafeGradingSiteCell(tagged, { bot: f.bot, naturalContext: true, continuousSupport: true }), true);
+    assert.equal(isSafeGradingSiteCell(tagged, { bot: f.bot, naturalContext: false, continuousSupport: true }), false);
+    assert.equal(isSafeGradingSiteCell(tagged, { bot: f.bot, naturalContext: true, continuousSupport: false }), false);
+
+    for (const name of ['chest', 'water']) {
+        const hazard = captureSchematicBlockState(f.bot, block(name), { x: 5, y: 64, z: 5 });
+        assert.equal(isSafeDestructiveSiteCell(hazard, { bot: f.bot }), false, `${name} remains protected`);
+        assert.equal(isSafeGradingSiteCell(hazard, { bot: f.bot, naturalContext: true, continuousSupport: true }), false);
+    }
+    const taggedHazardDefinition = { ...definitions.stone, tags: ['minecraft:hazardous'] };
+    f.bot.registry = {
+        blocksByName: { ...definitions, stone: taggedHazardDefinition },
+        blocksByStateId: { ...registry.blocksByStateId, [taggedHazardDefinition.stateId]: taggedHazardDefinition },
+    };
+    const taggedHazard = captureSchematicBlockState(f.bot, block('stone'), { x: 5, y: 64, z: 5 });
+    assert.equal(isSafeDestructiveSiteCell(taggedHazard, { bot: f.bot }), false);
+
+    const unbreakable = { ...safe, hardness: -1 };
+    const waterlogged = { ...safe, properties: Object.freeze({ waterlogged: true }) };
+    assert.equal(isSafeDestructiveSiteCell(unbreakable, { bot: f.bot }), false);
+    assert.equal(isSafeGradingSiteCell(unbreakable, { bot: f.bot, naturalContext: true, continuousSupport: true }), false);
+    assert.equal(isSafeDestructiveSiteCell(waterlogged, { bot: f.bot }), false);
+    assert.equal(isSafeGradingSiteCell(waterlogged, { bot: f.bot, naturalContext: true, continuousSupport: true }), false);
+    const attached = { ...safe, attached: '[{"id":"test"},null,null,null]' };
+    assert.equal(isSafeDestructiveSiteCell(attached, { bot: f.bot }), false);
+    assert.equal(isSafeGradingSiteCell(attached, { bot: f.bot, naturalContext: true, continuousSupport: true }), false);
+});
+
+test('new site policies protect bot footing and require verifiable live coordinates', () => {
+    const f = fixture(['stone']);
+    f.bot.entity.position = { x: 2.4, y: 65, z: -1.2 };
+    const foot = { x: 2, y: 64, z: -2 };
+    const other = { x: 2, y: 63, z: -2 };
+    assert.equal(isSchematicBotSupportPosition(f.bot, foot), true);
+    assert.equal(isSchematicBotSupportPosition(f.bot, other), false);
+    assert.throws(() => assertSchematicEditDoesNotRemoveBotSupport(f.bot, foot),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(assertSchematicEditDoesNotRemoveBotSupport(f.bot, other), true);
+    assert.equal(isSafeDestructiveSiteCell(captureSchematicBlockState(f.bot, block('stone'), foot),
+        { bot: f.bot, position: foot }), false);
+    assert.equal(isSafeGradingSiteCell(captureSchematicBlockState(f.bot, block('stone'), foot),
+        { bot: f.bot, position: foot, naturalContext: true, continuousSupport: true }), false);
+    assert.equal(isSchematicBotSupportPosition({}, foot), null);
+    assert.throws(() => assertSchematicEditDoesNotRemoveBotSupport({}, foot),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
 });

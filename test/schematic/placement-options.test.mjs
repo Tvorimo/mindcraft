@@ -15,11 +15,15 @@ const SETTING_KEYS = [
     'schematic_balanced_step',
     'schematic_balanced_policy',
     'schematic_balanced_bisect_depth',
+    'schematic_grading_max_cut',
+    'schematic_grading_max_fill',
+    'schematic_grading_max_reads',
+    'schematic_grading_max_edits',
 ];
 
-test('all eight local settings exist and absent configuration resolves to the built-in defaults', () => {
+test('all local settings exist and absent configuration resolves to the built-in defaults', () => {
     assert.deepEqual(SETTING_KEYS.map((key) => settings[key]), [
-        'delicate', 'ask', 4, 9, 'stepped', 2, 'first_valid', 2,
+        'delicate', 'ask', 4, 9, 'stepped', 2, 'first_valid', 2, 2, 2, 4096, 128,
     ]);
     assert.deepEqual(resolveSchematicPlacementOptions({}, {}), {
         ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
@@ -27,8 +31,11 @@ test('all eight local settings exist and absent configuration resolves to the bu
         sources: {
             mode: 'default', continuationPolicy: 'default', radius: 'default', threshold: 'default',
             strategy: 'default', step: 'default', selection: 'default', bisectDepth: 'default',
+            gradingMaxCut: 'default', gradingMaxFill: 'default', gradingMaxReads: 'default', gradingMaxEdits: 'default',
         },
         allowsReviewedVegetationClearing: false,
+        allowsDestructiveClassification: false,
+        allowsGradingClassification: false,
     });
 });
 
@@ -42,12 +49,17 @@ test('each setting resolves to its corresponding effective option and records it
         schematic_balanced_step: 5,
         schematic_balanced_policy: 'exhaustive',
         schematic_balanced_bisect_depth: 3,
+        schematic_grading_max_cut: 5,
+        schematic_grading_max_fill: 6,
+        schematic_grading_max_reads: 8192,
+        schematic_grading_max_edits: 256,
     };
     const result = resolveSchematicPlacementOptions({}, configured);
     assert.deepEqual(Object.fromEntries(Object.entries(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
         .map(([key]) => [key, result[key]])), {
         mode: 'balanced', continuationPolicy: 'allow', radius: 6, threshold: 21,
         strategy: 'bisect', step: 5, selection: 'exhaustive', bisectDepth: 3,
+        gradingMaxCut: 5, gradingMaxFill: 6, gradingMaxReads: 8192, gradingMaxEdits: 256,
     });
     assert.equal(result.modeSource, 'settings');
     assert.ok(Object.values(result.sources).every((source) => source === 'settings'));
@@ -60,10 +72,13 @@ test('named arguments override settings, which override defaults, independently 
         schematic_balanced_radius: 6, schematic_balanced_threshold: 19,
         schematic_balanced_strategy: 'all', schematic_balanced_step: 4,
         schematic_balanced_policy: 'exhaustive', schematic_balanced_bisect_depth: 1,
+        schematic_grading_max_cut: 6, schematic_grading_max_fill: 7,
+        schematic_grading_max_reads: 8192, schematic_grading_max_edits: 256,
     };
     const arguments_ = {
         mode: 'raise', continuationPolicy: 'off', radius: 0, threshold: 2,
         strategy: 'stepped', step: 1, selection: 'first_valid', bisectDepth: 0,
+        gradingMaxCut: 1, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128,
     };
     const result = resolveSchematicPlacementOptions(arguments_, configured);
     assert.deepEqual(Object.fromEntries(Object.entries(arguments_).map(([key]) => [key, result[key]])), arguments_);
@@ -140,7 +155,7 @@ test('invalid numeric bounds, enum values, and non-integer numeric arguments are
     const invalidArguments = [
         ['radius', -1], ['radius', 17], ['threshold', 0], ['threshold', 4098],
         ['step', 0], ['step', 17], ['bisectDepth', -1], ['bisectDepth', 4], ['radius', 1.2],
-        ['mode', 'destructive'], ['mode', 'BALANCED'], ['continuationPolicy', 'later'],
+        ['mode', 'unknown'], ['mode', 'BALANCED'], ['continuationPolicy', 'later'],
         ['strategy', 'random'], ['selection', 'best'],
     ];
     for (const [key, value] of invalidArguments) {
@@ -148,18 +163,10 @@ test('invalid numeric bounds, enum values, and non-integer numeric arguments are
     }
 });
 
-test('destructive mode in settings or named arguments refuses before falling back or enabling clearing', () => {
-    for (const resolve of [
-        () => resolveSchematicPlacementOptions({}, { schematic_placement_mode: 'destructive' }),
-        () => resolveSchematicPlacementOptions({ mode: 'destructive' }, {}),
-        () => resolveSchematicPlacementOptions({ mode: 'delicate' }, { schematic_placement_mode: 'destructive' }),
-    ]) {
-        assert.throws(resolve, (error) => {
-            assert.equal(error.code, 'SCHEMATIC_DESTRUCTIVE_NOT_ENABLED');
-            assert.match(error.message, /not yet enabled/i);
-            return true;
-        });
-    }
+test('destructive and grading remain distinct after settings and command mode precedence', () => {
+    assert.equal(resolveSchematicPlacementOptions({}, { schematic_placement_mode: 'destructive' }).mode, 'destructive');
+    assert.equal(resolveSchematicPlacementOptions({ mode: 'grading' }, {}).mode, 'grading');
+    assert.equal(resolveSchematicPlacementOptions({ mode: 'delicate' }, { schematic_placement_mode: 'grading' }).mode, 'delicate');
 });
 
 test('effective balanced configuration conveys vegetation-clearing intent; delicate and raise never do', () => {
@@ -170,4 +177,55 @@ test('effective balanced configuration conveys vegetation-clearing intent; delic
             .allowsReviewedVegetationClearing, false);
     }
     assert.equal(resolveSchematicPlacementOptions({}, {}).allowsReviewedVegetationClearing, false);
+});
+
+test('grading budgets follow command, settings, and built-in precedence independently', () => {
+    const configured = {
+        schematic_grading_max_cut: 5, schematic_grading_max_fill: 6,
+        schematic_grading_max_reads: 8192, schematic_grading_max_edits: 256,
+    };
+    const options = resolveSchematicPlacementOptions({ gradingMaxCut: 3, gradingMaxReads: 4096 }, configured);
+    assert.deepEqual([options.gradingMaxCut, options.gradingMaxFill, options.gradingMaxReads, options.gradingMaxEdits],
+        [3, 6, 4096, 256]);
+    assert.deepEqual([options.sources.gradingMaxCut, options.sources.gradingMaxFill,
+        options.sources.gradingMaxReads, options.sources.gradingMaxEdits],
+    ['argument', 'settings', 'argument', 'settings']);
+    assert.deepEqual([resolveSchematicPlacementOptions({}, {}).gradingMaxCut,
+        resolveSchematicPlacementOptions({}, {}).gradingMaxFill,
+        resolveSchematicPlacementOptions({}, {}).gradingMaxReads,
+        resolveSchematicPlacementOptions({}, {}).gradingMaxEdits], [2, 2, 4096, 128]);
+});
+
+test('grading budgets accept zero vertical depths and exact positive safe-integer boundaries', () => {
+    const resolved = resolveSchematicPlacementOptions({ gradingMaxCut: 0, gradingMaxFill: 0,
+        gradingMaxReads: Number.MAX_SAFE_INTEGER, gradingMaxEdits: Number.MAX_SAFE_INTEGER }, {});
+    assert.deepEqual([resolved.gradingMaxCut, resolved.gradingMaxFill,
+        resolved.gradingMaxReads, resolved.gradingMaxEdits], [0, 0, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
+    assert.equal(resolved.sources.gradingMaxCut, 'argument');
+    assert.equal(resolved.sources.gradingMaxFill, 'argument');
+});
+
+test('invalid grading budgets reject both arguments and configuration, including zero read/edit budgets', () => {
+    for (const [key, value] of [
+        ['gradingMaxCut', -1], ['gradingMaxCut', 1.5], ['gradingMaxCut', Infinity],
+        ['gradingMaxFill', -1], ['gradingMaxFill', Number.NaN], ['gradingMaxReads', 0],
+        ['gradingMaxReads', 1.1], ['gradingMaxEdits', 0], ['gradingMaxEdits', Number.MAX_SAFE_INTEGER + 1],
+    ]) assert.throws(() => resolveSchematicPlacementOptions({ [key]: value }, {}));
+
+    for (const [setting, value] of [
+        ['schematic_grading_max_cut', -1], ['schematic_grading_max_fill', 0.5],
+        ['schematic_grading_max_reads', 0], ['schematic_grading_max_edits', Infinity],
+    ]) assert.throws(() => resolveSchematicPlacementOptions({}, { [setting]: value }),
+        (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.message.includes(setting));
+});
+
+test('new modes resolve as distinct explicit policies without enabling vegetation clearing', () => {
+    for (const mode of ['destructive', 'grading']) {
+        const resolved = resolveSchematicPlacementOptions({ mode }, {});
+        assert.equal(resolved.mode, mode);
+        assert.equal(resolved.modeSource, 'argument');
+        assert.equal(resolved.allowsReviewedVegetationClearing, false);
+        assert.equal(resolved.allowsDestructiveClassification, mode === 'destructive');
+        assert.equal(resolved.allowsGradingClassification, mode === 'grading');
+    }
 });

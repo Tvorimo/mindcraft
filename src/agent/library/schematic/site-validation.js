@@ -152,6 +152,31 @@ function blockDefinition(bot, block) {
     return true;
 }
 
+function tagNames(value) {
+    if (Array.isArray(value) || value instanceof Set) {
+        return [...value].filter((tag) => typeof tag === 'string' && tag.length > 0);
+    }
+    if (value && typeof value === 'object') {
+        return Object.keys(value).filter((tag) => value[tag] === true);
+    }
+    return [];
+}
+
+function registeredBlockTags(bot, block) {
+    const definition = bot.registry.blocksByName[block.name];
+    const tags = new Set([...tagNames(block.tags), ...tagNames(definition.tags)]);
+    const memberIds = new Set([block.stateId, definition.id].filter(Number.isSafeInteger));
+    for (const table of [bot.registry.tags?.blocks, bot.registry.blockTags]) {
+        if (!table || typeof table !== 'object') continue;
+        for (const [tag, members] of Object.entries(table)) {
+            const values = Array.isArray(members) || members instanceof Set ? [...members] : [];
+            if (values.some((member) => member === block.name || memberIds.has(member) ||
+                member?.name === block.name || memberIds.has(member?.id))) tags.add(tag);
+        }
+    }
+    return Object.freeze([...tags].sort());
+}
+
 export function captureSchematicBlockState(bot, block, position) {
     if (!block || typeof block.name !== 'string' || !/^[a-z0-9_]+$/.test(block.name) ||
         !Number.isSafeInteger(block.stateId) || block.stateId < 0 || !blockDefinition(bot, block)) {
@@ -168,7 +193,9 @@ export function captureSchematicBlockState(bot, block, position) {
     }
     return Object.freeze({ position: frozenPosition(position, 'world block position'), name: block.name,
         stateId: block.stateId, properties: blockProperties(block, position), attached,
-        diggable: block.diggable, boundingBox: block.boundingBox });
+        diggable: block.diggable, boundingBox: block.boundingBox,
+        hardness: Number.isFinite(block.hardness) ? block.hardness : null,
+        tags: registeredBlockTags(bot, block) });
 }
 
 /** Use the active login codec entry, never Mineflayer's pre-login fallback height. */
@@ -261,6 +288,62 @@ export function isProtectedSiteObstruction(snapshot) {
         value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
 }
 
+const PREPARATION_HAZARD_TAG = /(?:hazard|danger|fluid|water|lava|portal|unbreakable|block[_:]?entity|container)/i;
+const PREPARATION_HAZARD_NAME = /(?:^|_)(?:water|lava|bubble_column|fire|soul_fire|portal|end_portal|end_gateway|bedrock|barrier|moving_piston)(?:_|$)|(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|command_block|structure_block|jigsaw|ender_chest|beacon|conduit|decorated_pot)/i;
+const NATURAL_TERRAIN_TAG = /(?:natural|terrain|base_stone|dirt|sand|gravel|snow)/i;
+
+function hasUnsafeFluidState(snapshot) {
+    return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid|lava)/i.test(key) &&
+        value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+/** Hard safety boundary shared by the new policies; balanced retains its older vegetation-only classifier. */
+export function isUnsafeSchematicPreparationHazard(snapshot) {
+    if (!snapshot || typeof snapshot.name !== 'string' || !Number.isSafeInteger(snapshot.stateId) ||
+        !snapshot.properties || typeof snapshot.properties !== 'object' || snapshot.attached !== '[null,null,null,null]' ||
+        snapshot.diggable !== true || !['block', 'empty'].includes(snapshot.boundingBox) ||
+        !Number.isFinite(snapshot.hardness) || snapshot.hardness < 0 || !Array.isArray(snapshot.tags)) return true;
+    if (PREPARATION_HAZARD_NAME.test(snapshot.name) || hasUnsafeFluidState(snapshot)) return true;
+    return (snapshot.tags ?? []).some((tag) => typeof tag !== 'string' || PREPARATION_HAZARD_TAG.test(tag));
+}
+
+/** A target matching the bot's current floor is never an authorized preparation edit. */
+export function isSchematicBotSupportPosition(bot, position) {
+    const feet = bot?.entity?.position;
+    if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite) ||
+        !position || ![position.x, position.y, position.z].every(Number.isSafeInteger)) return null;
+    return position.x === Math.floor(feet.x) && position.y === Math.floor(feet.y) - 1 &&
+        position.z === Math.floor(feet.z);
+}
+
+export function assertSchematicEditDoesNotRemoveBotSupport(bot, position) {
+    const support = isSchematicBotSupportPosition(bot, position);
+    if (support === null) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Cannot verify the bot footing before a site-preparation edit');
+    }
+    if (support) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Site-preparation edit would remove the bot support at ${position.x},${position.y},${position.z}`);
+    }
+    return true;
+}
+
+/** Destructive classification permits ordinary registered blocks, never hard hazards or live bot footing. */
+export function isSafeDestructiveSiteCell(snapshot, { bot, position = snapshot?.position } = {}) {
+    if (isUnsafeSchematicPreparationHazard(snapshot)) return false;
+    if (isSchematicBotSupportPosition(bot, position) !== false) return false;
+    return true;
+}
+
+/** Grading additionally requires positive registry-tag, natural-context, and continuous-support evidence. */
+export function isSafeGradingSiteCell(snapshot, {
+    bot, position = snapshot?.position, naturalContext = false, continuousSupport = false,
+} = {}) {
+    if (!isSafeDestructiveSiteCell(snapshot, { bot, position }) || snapshot.boundingBox !== 'block' ||
+        naturalContext !== true || continuousSupport !== true || !Array.isArray(snapshot.tags) ||
+        !snapshot.tags.some((tag) => NATURAL_TERRAIN_TAG.test(tag))) return false;
+    return true;
+}
+
 /** True only for the small reviewed plant set; this cannot establish natural provenance. */
 export function isClearableSiteObstruction(snapshot) {
     return Boolean(snapshot && CLEARABLE_SITE_OBSTRUCTIONS.has(snapshot.name) &&
@@ -285,7 +368,8 @@ function checkClock(now) {
 
 function sameBlockState(left, right) {
     return left.name === right.name && left.stateId === right.stateId && left.attached === right.attached &&
-        left.diggable === right.diggable && left.boundingBox === right.boundingBox && sameProperties(left.properties, right.properties);
+        left.diggable === right.diggable && left.boundingBox === right.boundingBox && left.hardness === right.hardness &&
+        JSON.stringify(left.tags) === JSON.stringify(right.tags) && sameProperties(left.properties, right.properties);
 }
 
 /** Inspect only the requested transformed origin; delicate mode never searches for another site. */
