@@ -16,6 +16,8 @@ services/viaproxy/ViaLoader/**
 services/viaproxy/saves.json
 services/viaproxy/viaproxy.yml
 tmp/
+/schematics/packs/*
+!/schematics/packs/.gitkeep
 wandb/
 experiments/
 andy_*.json

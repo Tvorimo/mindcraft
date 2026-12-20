@@ -1,6 +1,6 @@
 # Mindcraft Player Guide
 
-This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For developer setup, parser boundaries, and offline verification, see the [developer README](README.md#schematic-runtime-developer-notes).
+This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For developer setup, parser boundaries, and offline verification, see the [developer README](../README.md#schematic-runtime-developer-notes).
 
 ## Registered commands
 
@@ -83,11 +83,13 @@ These names are registered in the current runtime. The bot can explain command-s
 
 ## Schematic setup and configuration
 
-The runtime consumes compiled schematic files that you supply locally; it does not compile or download packs. The directory is selected in this order: `SCHEMATICS_DIR` environment variable, `schematics_dir` in [`settings.js`](settings.js), then the ignored local `tmp/schematics` directory. Relative paths are based at the runtime repository. Use `!listSchematics` to discover exact names. When both `.schem` (Sponge) and `.schematic` (MCEdit) variants match, select `format`; the runtime does not guess or fall back to another release, pack, or format.
+The runtime consumes compiled schematic files that you supply locally; it does not compile or download packs. The directory is selected in this order: `SCHEMATICS_DIR` environment variable, `schematics_dir` in [`settings.js`](../settings.js), then the repository-root `schematics/packs` directory. Relative paths are based at the runtime repository, regardless of the launch working directory. Use `!listSchematics` to discover exact names. When both `.schem` (Sponge) and `.schematic` (MCEdit) variants match, select `format`; the runtime does not guess or fall back to another release, pack, or format.
+
+To migrate existing content from the former `tmp/schematics` default, copy the packs into `schematics/packs`, or explicitly keep using the old directory by setting `SCHEMATICS_DIR=tmp/schematics` or `schematics_dir: 'tmp/schematics'`. The runtime does not search the former directory or move files automatically.
 
 The twelve local keys and built-in defaults are:
 
-| `settings.js` key | Default | Accepted values |
+| [`settings.js`](../settings.js) key | Default | Accepted values |
 | --- | --- | --- |
 | `schematic_placement_mode` | `delicate` | `delicate`, `raise`, `balanced`, `grading`, `destructive` |
 | `schematic_continuation_policy` | `ask` | `ask`, `allow`, `deny`, `off` |
@@ -102,7 +104,7 @@ The twelve local keys and built-in defaults are:
 | `schematic_grading_max_reads` | `4096` | Positive safe integer unique preflight cells |
 | `schematic_grading_max_edits` | `128` | Positive safe integer cut/fill edits |
 
-Example local settings fragment:
+Example local settings fragment (the root settings file contains these examples as comments so they remain inert until copied/uncommented):
 
 ```js
 {

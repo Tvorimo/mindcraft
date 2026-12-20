@@ -204,7 +204,7 @@ Some of the node modules that we depend on have bugs in them. To add a patch, ch
 
 ### Schematic runtime developer notes
 
-The [player guide](USER_GUIDE.md) is the sole player-facing manual for registered
+The [player guide](schematics/USER_GUIDE.md) is the sole player-facing manual for registered
 commands, schematic configuration, placement modes, continuation, and safety
 limits. This section records implementation boundaries and verification evidence
 for contributors; schematic files/packs are supplied externally and are not
@@ -213,8 +213,10 @@ bundled here.
 #### Content discovery and validation
 
 The runtime reads compiled content from `SCHEMATICS_DIR`, then
-`schematics_dir` in [`settings.js`](settings.js), then ignored
-`tmp/schematics`. Relative paths resolve from the repository root. The shared
+`schematics_dir` in [`settings.js`](settings.js), then the repository-root
+`schematics/packs` directory. Relative paths resolve from the repository root;
+the former `tmp/schematics` directory is available only when explicitly selected.
+The shared
 catalogue layout is
 `<root>/<pack>/<schematic>/<exact-java-release>.schem` or
 `<root>/<pack>/<schematic>/<exact-java-release>.schematic`. Releases are exact
@@ -311,7 +313,7 @@ The in-world tests need a world open to LAN with cheats enabled, on the host and
 
 To add a test, add an entry to `tests/agent/skills.tests.js` or `tests/agent/agent.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner. An agent test can also give rules for what the mock model answers, see `src/models/mock.js`.
 
-To message a running agent from the terminal, use `node tests/talk.js <agent> "<message>"`. For the player-facing command names and chat syntax, use the [player guide](USER_GUIDE.md). Agent command handling in tests uses the existing named JSON-command interface; this developer README does not define a competing player command grammar.
+To message a running agent from the terminal, use `node tests/talk.js <agent> "<message>"`. For the player-facing command names and chat syntax, use the [player guide](schematics/USER_GUIDE.md). Agent command handling in tests uses the existing named JSON-command interface; this developer README does not define a competing player command grammar.
 
 Bots use commands by ending a response with a code block labeled `command` that holds JSON, like `{"name": "collectBlocks", "params": {"type": "oak_log", "num": 10}}`. Only these blocks run, so a bot can mention a command in its message without using it. Keep agent-side tests on this named JSON interface; use the player guide for human chat input.
 

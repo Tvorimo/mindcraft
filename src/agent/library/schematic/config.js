@@ -5,7 +5,7 @@ import settings from '../../settings.js';
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 export const RUNTIME_ROOT = path.resolve(moduleDirectory, '../../../..');
-export const DEFAULT_SCHEMATICS_DIR = path.join(RUNTIME_ROOT, 'tmp', 'schematics');
+export const DEFAULT_SCHEMATICS_DIR = path.join(RUNTIME_ROOT, 'schematics', 'packs');
 
 function configuredDirectory(value, source) {
     if (value === undefined || value === null) return undefined;
@@ -23,6 +23,6 @@ export function resolveSchematicsDirectory({ env = process.env, config = setting
 
     const selected = configuredDirectory(env.SCHEMATICS_DIR, 'SCHEMATICS_DIR')
         ?? configuredDirectory(config.schematics_dir, 'schematics_dir')
-        ?? path.join('tmp', 'schematics');
+        ?? path.join('schematics', 'packs');
     return path.resolve(projectRoot, selected);
 }

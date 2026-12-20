@@ -13,6 +13,14 @@ const settings = {
     "schematic_grading_max_fill": 2, // nonnegative fill depth in blocks; zero disables filling
     "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
     "schematic_grading_max_edits": 128, // positive total cut/fill edit budget
+
+    // Optional schematic overrides (uncomment only the values you want to change):
+    // "schematics_dir": "schematics/packs", // relative paths are rooted at this repository; SCHEMATICS_DIR takes precedence
+    // "schematic_placement_mode": "grading", // delicate, raise, balanced, grading, or destructive
+    // "schematic_grading_max_cut": 2, // maximum cut depth in blocks; 0 disables cutting
+    // "schematic_grading_max_fill": 2, // maximum fill depth in blocks; 0 disables filling
+    // "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
+    // "schematic_grading_max_edits": 128, // positive cut/fill edit budget
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
     "port": 55916, // set to -1 to automatically scan for open ports
     "auth": "offline", // or "microsoft"

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SCHEMATICS_DIR, RUNTIME_ROOT, resolveSchematicsDirectory } from '../../src/agent/library/schematic/config.js';
+import { discoverSchematics } from '../../src/agent/library/schematic/catalog.js';
 import { createActiveRegistryAdapter, requireExactJavaRelease } from '../../src/agent/library/schematic/registry.js';
 
 test('SCHEMATICS_DIR environment value overrides configuration', () => {
@@ -18,12 +21,45 @@ test('configured relative paths resolve from the runtime root', () => {
     }), path.join(RUNTIME_ROOT, 'configured-content'));
 });
 
-test('blank overrides fall through to the ignored runtime default', () => {
+test('default content path is rooted at the runtime repository rather than the working directory', () => {
+    const alternateRuntimeRoot = path.join(RUNTIME_ROOT, 'test-fixture-runtime-root');
+    assert.equal(DEFAULT_SCHEMATICS_DIR, path.join(RUNTIME_ROOT, 'schematics', 'packs'));
+    assert.equal(resolveSchematicsDirectory({
+        env: {},
+        config: {},
+        projectRoot: alternateRuntimeRoot,
+    }), path.join(alternateRuntimeRoot, 'schematics', 'packs'));
+});
+
+test('blank overrides fall through to the tracked runtime pack directory', () => {
     assert.equal(resolveSchematicsDirectory({ env: {}, config: {} }), DEFAULT_SCHEMATICS_DIR);
     assert.equal(resolveSchematicsDirectory({
         env: { SCHEMATICS_DIR: '   ' },
         config: { schematics_dir: '' },
     }), DEFAULT_SCHEMATICS_DIR);
+});
+
+test('the empty default pack directory stays empty and never searches the former scratch path', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-default-root-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const defaultDirectory = path.join(root, 'schematics', 'packs');
+    const formerDirectory = path.join(root, 'tmp', 'schematics');
+    await fs.mkdir(defaultDirectory, { recursive: true });
+    await fs.writeFile(path.join(defaultDirectory, '.gitkeep'), '');
+    await fs.mkdir(formerDirectory, { recursive: true });
+    await fs.mkdir(path.join(formerDirectory, 'legacy-pack', 'legacy-schematic'), { recursive: true });
+
+    const catalog = await discoverSchematics({ env: {}, config: {}, projectRoot: root });
+    assert.equal(catalog.directory, defaultDirectory);
+    assert.deepEqual(catalog.entries, []);
+    assert.equal(catalog.warnings[0].code, 'empty-directory');
+});
+
+test('the former scratch directory remains selectable explicitly through settings', () => {
+    assert.equal(resolveSchematicsDirectory({
+        env: {},
+        config: { schematics_dir: 'tmp/schematics' },
+    }), path.join(RUNTIME_ROOT, 'tmp', 'schematics'));
 });
 
 test('absolute overrides are preserved', () => {

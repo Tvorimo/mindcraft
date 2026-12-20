@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,7 +11,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const readRootFile = (name) => fs.readFile(path.join(projectRoot, name), 'utf8');
 
 test('player guide documents every currently registered command and links resolve', async () => {
-    const guide = await readRootFile('USER_GUIDE.md');
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
     const commands = getCommandSpec();
     const documentedNames = new Set([...guide.matchAll(/`!?([A-Za-z][A-Za-z0-9]*)`/g)].map((match) => match[1]));
 
@@ -23,17 +24,19 @@ test('player guide documents every currently registered command and links resolv
         if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith('#')) continue;
         const target = decodeURIComponent(href.split(/[?#]/, 1)[0]);
         assert.ok(target, `empty local link target in ${href}`);
-        await fs.access(path.resolve(projectRoot, target));
+        await fs.access(path.resolve(projectRoot, 'schematics', target));
     }
 
     const readme = await readRootFile('README.md');
-    assert.match(readme, /\[player guide\]\(USER_GUIDE\.md\)/i);
+    assert.match(readme, /\[player guide\]\(schematics\/USER_GUIDE\.md\)/i);
+    assert.doesNotMatch(readme, /\[player guide\]\(USER_GUIDE\.md\)/i);
     assert.doesNotMatch(`${guide}\n${readme}`, /docs\/SCHEMATICS\.md/);
     await assert.rejects(fs.access(path.join(projectRoot, 'docs/SCHEMATICS.md')), { code: 'ENOENT' });
+    await assert.rejects(fs.access(path.join(projectRoot, 'USER_GUIDE.md')), { code: 'ENOENT' });
 });
 
 test('punctuation-free guide examples parse into registered named commands', async () => {
-    const guide = await readRootFile('USER_GUIDE.md');
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
     const heading = '## Punctuation-free schematic chat examples';
     const headingStart = guide.indexOf(`${heading}\n`);
     const nextHeading = guide.indexOf('\n## ', headingStart + heading.length);
@@ -64,7 +67,7 @@ test('punctuation-free guide examples parse into registered named commands', asy
 });
 
 test('guide configuration covers the twelve supported keys, defaults, and bounds', async () => {
-    const guide = await readRootFile('USER_GUIDE.md');
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
     const keys = [
         'schematic_placement_mode', 'schematic_continuation_policy', 'schematic_balanced_radius',
         'schematic_balanced_threshold', 'schematic_balanced_strategy', 'schematic_balanced_step',
@@ -82,7 +85,7 @@ test('guide configuration covers the twelve supported keys, defaults, and bounds
 });
 
 test('guide explains bounded-mode safety, explicit demolition, recovery, and offline verification limits', async () => {
-    const guide = await readRootFile('USER_GUIDE.md');
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
     for (const phrase of [
         'explicit destructive intent', 'balanced vegetation consent never authorize demolition',
         'rejects ambiguous/player-built terrain', 'budget overflow before the first edit',
@@ -92,6 +95,30 @@ test('guide explains bounded-mode safety, explicit demolition, recovery, and off
 });
 
 test('guide distinguishes bisection level ordering from global candidate ordering', async () => {
-    const guide = await readRootFile('USER_GUIDE.md');
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
     assert.match(guide, /`all` and `stepped` candidates sort by squared distance, then X, then Z; `bisect` uses that order within each breadth-first level, not across levels\./);
+});
+
+test('settings schematic examples stay commented and use supported keys, modes, and budget units', async () => {
+    const settings = await readRootFile('settings.js');
+    const exampleLines = settings.split('\n').filter((line) => /^\s*\/\/\s*"(schematics_dir|schematic_placement_mode|schematic_grading_max_(cut|fill|reads|edits))"/.test(line));
+    assert.equal(exampleLines.length, 6);
+    assert.ok(exampleLines.every((line) => /^\s*\/\/\s*"/.test(line)), 'schematic examples must remain comments');
+    assert.match(settings, /"schematic_placement_mode": "grading".*delicate, raise, balanced, grading, or destructive/);
+    assert.match(settings, /"schematic_grading_max_cut": 2.*blocks/);
+    assert.match(settings, /"schematic_grading_max_fill": 2.*blocks/);
+    assert.match(settings, /"schematic_grading_max_reads": 4096.*unique preflight-cell read budget/);
+    assert.match(settings, /"schematic_grading_max_edits": 128.*cut\/fill edit budget/);
+});
+
+test('generated default packs are ignored while the tracked placeholder remains available', () => {
+    const generated = spawnSync('git', ['check-ignore', '--no-index', '-q', 'schematics/packs/example-pack/example.schem'], {
+        cwd: projectRoot,
+    });
+    assert.equal(generated.status, 0, 'generated pack content should be ignored');
+
+    const placeholder = spawnSync('git', ['check-ignore', '--no-index', '-q', 'schematics/packs/.gitkeep'], {
+        cwd: projectRoot,
+    });
+    assert.equal(placeholder.status, 1, 'the placeholder must not be ignored');
 });
