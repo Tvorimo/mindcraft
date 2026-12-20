@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { executeBalancedSchematic } from '../../src/agent/library/schematic/executor.js';
+import { getSchematicRecoveryRecord } from '../../src/agent/library/schematic/recovery.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
 }
 
-const names = ['air', 'stone', 'short_grass', 'dirt', 'chest'];
+const names = ['air', 'stone', 'short_grass', 'dirt', 'chest', 'fern'];
 const definitions = Object.fromEntries(names.map((name, stateId) => [name, { name, stateId }]));
 const registry = {
     blocksByName: definitions,
@@ -125,6 +127,71 @@ test('selected obstruction is re-read immediately before digging', async () => {
     await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_SITE_CHANGED' });
     assert.equal(f.calls.digs, 0);
     assert.equal(f.calls.placements, 0);
+});
+
+test('an allowlisted plant changing to another after confirmation is never dug', async (t) => {
+    for (const [label, changedRead] of [['volume revalidation', 4], ['immediate dig read', 5]]) {
+        for (const explicit of [false, true]) await t.test(`${label}, ${explicit ? 'initial intent' : 'one-shot consent'}`, async () => {
+            const f = fixture();
+            const originalBlockAt = f.bot.blockAt.bind(f.bot);
+            let reads = 0;
+            f.bot.blockAt = (position) => {
+                if (++reads === changedRead) f.world.set('0,64,0', block('fern'));
+                return originalBlockAt(position);
+            };
+            await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, clearSite: explicit }),
+                { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(f.calls, { prompts: explicit ? 0 : 1, digs: 0, placements: 0 });
+            assert.equal(f.world.get('0,64,0').name, 'fern');
+        });
+    }
+});
+
+test('a later reviewed plant changing to another stops before that plant is dug', async () => {
+    const f = fixture({ count: 2, initial: ['short_grass', 'short_grass'] });
+    await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common,
+        placeCell: ({ cell }) => {
+            f.calls.placements++;
+            f.world.set(key(cell.position), block(cell.name));
+            f.world.set('1,64,0', block('fern'));
+        },
+    }), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+    assert.equal(f.world.get('1,64,0').name, 'fern');
+});
+
+test('interrupted clearing retains only the original reviewed states', async (t) => {
+    for (const scenario of ['unchanged plant', 'changed plant', 'changed plant with refreshed candidate']) await t.test(scenario, async () => {
+        const f = fixture({ count: 2, initial: ['short_grass', 'short_grass'] });
+        f.bot = Object.assign(new EventEmitter(), f.bot);
+        f.bot._client = Object.assign(new EventEmitter(), { socket: {} });
+        f.common.placeCell = ({ bot, cell }) => {
+            f.calls.placements++;
+            f.world.set(key(cell.position), block(cell.name));
+            if (cell.index === 0) bot.interrupt_code = true;
+        };
+        const paused = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+        assert.equal(paused.status, 'interrupted');
+        assert.deepEqual(paused.completedWork, [0]);
+        f.bot.interrupt_code = false;
+        if (scenario !== 'unchanged plant') f.world.set('1,64,0', block('fern'));
+        if (scenario === 'changed plant with refreshed candidate') {
+            const record = getSchematicRecoveryRecord(paused.recovery);
+            const snapshots = [...record.candidate.site.snapshots];
+            snapshots[1] = Object.freeze({ ...snapshots[1], name: 'fern', stateId: definitions.fern.stateId });
+            record.candidate = Object.freeze({ ...record.candidate, site: Object.freeze({ ...record.candidate.site,
+                snapshots: Object.freeze(snapshots) }) });
+        }
+        const resumed = executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: paused.recovery });
+        if (scenario !== 'unchanged plant') {
+            await assert.rejects(resumed, { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+            assert.equal(f.world.get('1,64,0').name, 'fern');
+        } else {
+            assert.equal((await resumed).status, 'completed');
+            assert.deepEqual(f.calls, { prompts: 1, digs: 2, placements: 2 });
+        }
+    });
 });
 
 test('a dig that does not produce air is unconfirmed and prevents placement', async () => {

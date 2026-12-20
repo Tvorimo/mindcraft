@@ -173,6 +173,11 @@ export async function executeBalancedSchematic(bot, schematic, {
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
         const fresh = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
         check();
+        let authorizedSnapshots = record.siteClearSnapshots;
+        if (authorizedSnapshots && authorizedSnapshots.some((snapshot, index) => snapshot &&
+            !record.completed.has(index) && !sameSnapshot(fresh.snapshots[index], snapshot))) {
+            throw executionError('SCHEMATIC_SITE_CHANGED', 'A reviewed obstruction changed since site-clear confirmation');
+        }
         const clearable = [];
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
@@ -188,12 +193,15 @@ export async function executeBalancedSchematic(bot, schematic, {
                     `Preflight rejected an unavailable, protected, unclassified, or non-allowlisted obstruction at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
         }
-        const clearableIndices = new Set(clearable.map(({ index }) => index));
         if (clearable.length > 0) {
             if (digObstruction === null) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Reviewed site obstructions cannot be cleared by this execution adapter');
             }
-            let authorized = clearSite || record.siteClearAuthorized === true;
+            if (authorizedSnapshots && clearable.some(({ index }) => !authorizedSnapshots[index] ||
+                !sameSnapshot(fresh.snapshots[index], authorizedSnapshots[index]))) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', 'A reviewed obstruction changed since site-clear confirmation');
+            }
+            let authorized = clearSite || Boolean(authorizedSnapshots);
             if (!authorized) {
                 authorized = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
                     sourceIdentity, identity }));
@@ -205,12 +213,16 @@ export async function executeBalancedSchematic(bot, schematic, {
                 }
                 throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Site-clear confirmation was declined, cancelled, expired, or invalidated');
             }
-            record.siteClearAuthorized = true;
             check();
             const afterConsent = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
             check();
             if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, fresh.snapshots[index]))) {
                 throw executionError('SCHEMATIC_SITE_CHANGED', 'The source site changed after site-clear confirmation');
+            }
+            if (!authorizedSnapshots) {
+                const snapshots = Array(candidate.site.plan.cells.length).fill(null);
+                for (const { index } of clearable) snapshots[index] = fresh.snapshots[index];
+                authorizedSnapshots = record.siteClearSnapshots = Object.freeze(snapshots);
             }
             candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: afterConsent.snapshots }) });
         } else {
@@ -228,9 +240,13 @@ export async function executeBalancedSchematic(bot, schematic, {
             for (let index = 0; index < candidate.site.plan.cells.length; index++) {
                 const expected = candidate.site.plan.cells[index];
                 const observed = current.snapshots[index];
+                const authorizedSnapshot = authorizedSnapshots?.[index];
+                if (authorizedSnapshot && !record.completed.has(index) && !sameSnapshot(observed, authorizedSnapshot)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'A reviewed obstruction changed since site-clear confirmation');
+                }
                 const placeIntoAir = !schematicAirNames.has(expected.name) && schematicAirNames.has(observed.name);
                 if (!schematicCellMatches(observed, expected) && !placeIntoAir &&
-                    !(clearableIndices.has(index) && isClearableSiteObstruction(observed))) {
+                    !(authorizedSnapshot && sameSnapshot(observed, authorizedSnapshot) && isClearableSiteObstruction(observed))) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'The build volume changed; execution stopped without clearing uncertain content');
                 }
             }
@@ -241,8 +257,9 @@ export async function executeBalancedSchematic(bot, schematic, {
 
             let currentSnapshot = current.snapshots[cell.index];
             if (!schematicAirNames.has(currentSnapshot.name) && !schematicCellMatches(currentSnapshot, cell)) {
-                if (!clearableIndices.has(cell.index) || !isClearableSiteObstruction(currentSnapshot) || !isClearSiteCurrent() ||
-                    (!clearSite && !record.siteClearAuthorized)) {
+                const authorizedSnapshot = authorizedSnapshots?.[cell.index];
+                if (!authorizedSnapshot || !sameSnapshot(currentSnapshot, authorizedSnapshot) ||
+                    !isClearableSiteObstruction(currentSnapshot) || !isClearSiteCurrent()) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'Site-clear authorization or reviewed obstruction became invalid');
                 }
                 const position = cell.position;
@@ -251,7 +268,7 @@ export async function executeBalancedSchematic(bot, schematic, {
                 catch { obstructionBlock = null; }
                 check();
                 const obstructionSnapshot = captureSchematicBlockState(bot, obstructionBlock, position);
-                if (!sameSnapshot(obstructionSnapshot, currentSnapshot) || !isClearableSiteObstruction(obstructionSnapshot)) {
+                if (!sameSnapshot(obstructionSnapshot, authorizedSnapshot) || !isClearableSiteObstruction(obstructionSnapshot)) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed obstruction changed immediately before digging');
                 }
                 check();
