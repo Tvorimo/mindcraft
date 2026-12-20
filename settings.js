@@ -1,5 +1,6 @@
 const settings = {
     "minecraft_version": "auto", // or specific version like "1.21.6"
+    "schematics_dir": null, // optional compiled schematics directory; SCHEMATICS_DIR takes precedence
     "schematic_placement_mode": "delicate", // delicate, raise, or balanced; destructive is not yet enabled
     "schematic_continuation_policy": "ask", // ask, allow, deny, or off
     "schematic_balanced_radius": 4, // integer from 0 to 16 blocks

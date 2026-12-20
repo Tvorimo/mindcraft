@@ -9,6 +9,7 @@ bots/**/
 keys.json
 openspec/
 AGENTS.md
+**/AGENTS.md
 claude.md
 human_goals.md
 services/viaproxy/jars/**
