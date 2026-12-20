@@ -58,6 +58,16 @@ test('default stepped offsets are deterministic, circular, nearest-first and fir
     assert.equal(f.writes(), 0);
 });
 
+test('all and bisect sampling preserve deterministic distance and midpoint ties', () => {
+    assert.deepEqual(balancedCandidateOffsets({ radius: 1, strategy: 'all' }).map(({ dx, dz }) => [dx, dz]),
+        [[0, 0], [-1, 0], [0, -1], [0, 1], [1, 0]]);
+    assert.deepEqual(balancedCandidateOffsets({ radius: 2, strategy: 'bisect', step: 2, bisectDepth: 0 })
+        .map(({ dx, dz }) => [dx, dz]), [[0, 0]]);
+    assert.deepEqual(balancedCandidateOffsets({ radius: 2, strategy: 'bisect', step: 2, bisectDepth: 1 })
+        .map(({ dx, dz }) => [dx, dz]), [[0, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]]);
+    assert.throws(() => balancedCandidateOffsets({ radius: 2, strategy: 'bisect', bisectDepth: 4 }), /bisect depth/);
+});
+
 test('strict threshold pruning never qualifies an incomplete candidate', async () => {
     const f = fixture(2, new Map([['0,64,0', block('poppy')]]));
     await assert.rejects(planBalancedSchematicSite(f.bot, f.schematic, options({ radius: 0, threshold: 1 })),
@@ -66,7 +76,7 @@ test('strict threshold pruning never qualifies an incomplete candidate', async (
     assert.equal(f.writes(), 0);
 });
 
-test('best selection prunes only when a partial score cannot beat its incumbent', async () => {
+test('exhaustive selection prunes only when a partial score cannot beat its incumbent', async () => {
     const f = fixture(2, new Map([['0,64,0', block('poppy')], ['1,64,0', block('stone')], ['-2,64,0', block('poppy')]]));
     const read = f.bot.blockAt.bind(f.bot);
     f.bot.blockAt = (position) => {
@@ -80,9 +90,19 @@ test('best selection prunes only when a partial score cannot beat its incumbent'
         options({ radius: 2, threshold: 3, selection: 'best' }));
     assert.deepEqual([result.dx, result.dz, result.obstructions], [0, 0, 1]);
     assert.equal(result.search.candidatesVisited, 5);
+    assert.equal(result.search.selection, 'exhaustive');
     // The center establishes a one-obstruction incumbent; every remaining candidate is pruned on its first mismatch.
     assert.equal(f.reads.length, 6);
     assert.equal(result.search.reads, f.reads.length);
+});
+
+test('legacy best selection maps to exhaustive without changing tie preference', async () => {
+    const f = fixture(1, new Map([['0,64,0', block('poppy')]]));
+    const result = await planBalancedSchematicSite(f.bot, f.schematic,
+        options({ radius: 0, threshold: 2, strategy: 'all', selection: 'best' }));
+    assert.deepEqual([result.dx, result.dz, result.obstructions], [0, 0, 1]);
+    assert.equal(result.search.selection, 'exhaustive');
+    assert.equal(result.search.strategy, 'all');
 });
 
 test('protected blocks cannot qualify and planning never mutates the world', async () => {
@@ -153,6 +173,18 @@ test('fresh validation rechecks interruption and refuses unreadable or protected
         snapshots: [Object.freeze({ ...originalSnapshot, name: 'chest', stateId: definitions.chest.stateId, diggable: true })] } };
     protectedSite.bot.blockAt = () => chest;
     await assert.rejects(revalidateBalancedSchematicSite(protectedSite.bot, forgedCandidate, options()),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+});
+
+test('candidate and fresh-site checks allow air placement and reviewed vegetation only', async () => {
+    const airSite = fixture(1, new Map([['0,64,0', block('air')]]));
+    const candidate = await planBalancedSchematicSite(airSite.bot, airSite.schematic, options({ radius: 0, threshold: 2 }));
+    assert.equal(candidate.obstructions, 1);
+    assert.equal((await revalidateBalancedSchematicSite(airSite.bot, candidate, options())).reads, 1);
+
+    const unsafe = fixture(1, new Map([['0,64,0', block('stone')]]));
+    unsafe.schematic = { ...unsafe.schematic, cells: [{ ...unsafe.schematic.cells[0], name: 'air', stateId: definitions.air.stateId }] };
+    await assert.rejects(planBalancedSchematicSite(unsafe.bot, unsafe.schematic, options({ radius: 0, threshold: 2 })),
         { code: 'SCHEMATIC_SITE_UNSAFE' });
 });
 

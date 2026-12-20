@@ -173,6 +173,14 @@ export function isClearableSiteObstruction(snapshot) {
         !isProtectedSiteObstruction(snapshot));
 }
 
+/** Admit only empty placement space or the narrow reviewed vegetation class as a mismatch. */
+export function isSafeBalancedSiteMismatch(snapshot, cell) {
+    if (!snapshot || !cell) return false;
+    if (schematicCellMatches(snapshot, cell)) return true;
+    if (AIR_NAMES.has(snapshot.name)) return true;
+    return isClearableSiteObstruction(snapshot);
+}
+
 function checkClock(now) {
     const value = now();
     if (!Number.isFinite(value)) throw new TypeError('monotonic clock must return a finite number');
@@ -221,8 +229,8 @@ export async function revalidateBalancedSchematicSite(bot, candidate, {
             snapshot.diggable !== planned.diggable || snapshot.boundingBox !== planned.boundingBox) {
             throw siteError('SCHEMATIC_SITE_CHANGED', `Selected site changed at ${position.x},${position.y},${position.z}`);
         }
-        if (!schematicCellMatches(snapshot, cell) && isProtectedSiteObstruction(snapshot)) {
-            throw siteError('SCHEMATIC_SITE_UNSAFE', `Protected or unsafe obstruction at ${position.x},${position.y},${position.z}`);
+        if (!isSafeBalancedSiteMismatch(snapshot, cell)) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`);
         }
         current.push(snapshot);
         if ((index + 1) % 128 === 0 && index + 1 < site.plan.cells.length) {

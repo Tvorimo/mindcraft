@@ -42,7 +42,11 @@ Use the schematic listing and build commands available in-game to select compile
 
 ## Placement choices and safety
 
-Delicate, balanced, and raise mode behavior, cardinal orientation, anchor/Offset placement, and site-selection limits are documented here as their player-facing slices are implemented. All modes retain safety checks; settings do not replace fresh world validation or authorize demolition.
+Balanced search checks horizontal candidates within the configured circular radius at the requested fixed Y; it does not follow slopes or grade hillsides. `all` checks every integer offset, `stepped` checks only coordinate multiples of the configured step, and `bisect` samples disk-intersecting rectangles breadth-first. Bisect chooses the in-circle integer point nearest each rectangle midpoint (ties by X then Z), deduplicates candidates, and stops at the configured depth or when both rectangle spans are no larger than the step. Depth `0` checks only the anchor. Stepped and bisect are sampling strategies, so they can miss a safe site between sampled candidates.
+
+Candidates are ordered by squared distance from the anchor, then X, then Z. `first_valid` selects the first fully inspected candidate; `exhaustive` selects the candidate with the fewest full-grid mismatches, keeping generation order on ties and stopping if it finds zero. The threshold is strict: the complete declared grid must have fewer mismatches than the configured threshold (`1`–`4097`). A mismatch includes missing blocks and occupied cells where the schematic expects air; the threshold is a site-selection score, not permission to dig. Only the narrow reviewed vegetation class may be cleared after full preflight and fresh exact-state checks. Terrain, structures, and other unclassified obstructions remain protected, and destructive placement is not enabled.
+
+Planning is bounded to 250,000 world reads and two seconds across its candidate search. If either budget is exhausted, no partially inspected candidate is selected. All modes retain safety checks; settings do not replace fresh world validation or authorize demolition. Delicate, raise, cardinal orientation, and anchor/Offset placement behavior are covered by their respective guide sections as those implementation slices are completed.
 
 ## Materials and continuation
 

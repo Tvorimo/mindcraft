@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
-    captureSchematicBlockState, isProtectedSiteObstruction, schematicCellMatches,
+    captureSchematicBlockState, isSafeBalancedSiteMismatch, schematicCellMatches,
     snapshotSchematicPlan } from './site-validation.js';
 
 const MAX_WORLD_READS = 250_000;
@@ -12,24 +12,117 @@ const compareOffsets = (left, right) => left.distanceSquared - right.distanceSqu
 const planningError = (code, message) => Object.assign(new Error(message), { code });
 const defaultYield = () => new Promise((resolve) => setImmediate(resolve));
 
-/** Deterministic circular offsets, ordered nearest-first with stable coordinate ties. */
-export function balancedCandidateOffsets({ radius = 4, step = 2 } = {}) {
+function assertGenerationOptions({ radius, step, strategy, bisectDepth }) {
     if (!Number.isSafeInteger(radius) || radius < 0 || radius > MAX_RADIUS) {
         throw new RangeError(`balanced radius must be an integer from 0 to ${MAX_RADIUS}`);
     }
     if (!Number.isSafeInteger(step) || step < 1 || step > MAX_RADIUS) {
         throw new RangeError(`balanced step must be an integer from 1 to ${MAX_RADIUS}`);
     }
+    if (!['all', 'stepped', 'bisect'].includes(strategy)) {
+        throw new RangeError('balanced strategy must be all, stepped, or bisect');
+    }
+    if (!Number.isSafeInteger(bisectDepth) || bisectDepth < 0 || bisectDepth > 3) {
+        throw new RangeError('balanced bisect depth must be an integer from 0 to 3');
+    }
+}
+
+const offset = (dx, dz) => {
+    const normalizedX = dx === 0 ? 0 : dx;
+    const normalizedZ = dz === 0 ? 0 : dz;
+    return Object.freeze({ dx: normalizedX, dz: normalizedZ,
+        distanceSquared: normalizedX * normalizedX + normalizedZ * normalizedZ });
+};
+
+function allOffsets(radius) {
     const offsets = [];
     for (let dx = -radius; dx <= radius; dx++) {
-        if (dx % step !== 0) continue;
         for (let dz = -radius; dz <= radius; dz++) {
-            if (dz % step !== 0 || dx * dx + dz * dz > radius * radius) continue;
-            offsets.push(Object.freeze({ dx, dz, distanceSquared: dx * dx + dz * dz }));
+            if (dx * dx + dz * dz <= radius * radius) offsets.push(offset(dx, dz));
         }
     }
     offsets.sort(compareOffsets);
-    return Object.freeze(offsets);
+    return offsets;
+}
+
+function steppedOffsets(radius, step) {
+    return allOffsets(radius).filter(({ dx, dz }) => dx % step === 0 && dz % step === 0);
+}
+
+function rectangleIntersectsDisk(rectangle, radiusSquared) {
+    const nearestX = Math.max(rectangle.minX, Math.min(0, rectangle.maxX));
+    const nearestZ = Math.max(rectangle.minZ, Math.min(0, rectangle.maxZ));
+    return nearestX * nearestX + nearestZ * nearestZ <= radiusSquared;
+}
+
+function rectangleRepresentative(rectangle, radiusSquared) {
+    const midpointX2 = rectangle.minX + rectangle.maxX;
+    const midpointZ2 = rectangle.minZ + rectangle.maxZ;
+    let best = null;
+    for (let dx = rectangle.minX; dx <= rectangle.maxX; dx++) {
+        for (let dz = rectangle.minZ; dz <= rectangle.maxZ; dz++) {
+            const distanceSquared = dx * dx + dz * dz;
+            if (distanceSquared > radiusSquared) continue;
+            const midpointDistanceSquared = (2 * dx - midpointX2) ** 2 + (2 * dz - midpointZ2) ** 2;
+            if (!best || midpointDistanceSquared < best.midpointDistanceSquared ||
+                (midpointDistanceSquared === best.midpointDistanceSquared && (dx < best.dx || (dx === best.dx && dz < best.dz)))) {
+                best = { dx, dz, distanceSquared, midpointDistanceSquared };
+            }
+        }
+    }
+    return best && offset(best.dx, best.dz);
+}
+
+function splitRange(min, max, step) {
+    if (max - min + 1 <= step) return [[min, max]];
+    const midpoint = Math.floor((min + max) / 2);
+    return [[min, midpoint], [midpoint + 1, max]];
+}
+
+function bisectOffsets(radius, step, bisectDepth) {
+    const radiusSquared = radius * radius;
+    let level = [{ minX: -radius, maxX: radius, minZ: -radius, maxZ: radius, depth: 0 }];
+    const generated = [];
+    const seen = new Set();
+    while (level.length > 0) {
+        const representatives = [];
+        const next = [];
+        for (const rectangle of level) {
+            if (!rectangleIntersectsDisk(rectangle, radiusSquared)) continue;
+            const representative = rectangleRepresentative(rectangle, radiusSquared);
+            if (representative) representatives.push(representative);
+
+            const spanX = rectangle.maxX - rectangle.minX + 1;
+            const spanZ = rectangle.maxZ - rectangle.minZ + 1;
+            if (rectangle.depth >= bisectDepth || (spanX <= step && spanZ <= step)) continue;
+            const xRanges = splitRange(rectangle.minX, rectangle.maxX, step);
+            const zRanges = splitRange(rectangle.minZ, rectangle.maxZ, step);
+            for (const [minX, maxX] of xRanges) {
+                for (const [minZ, maxZ] of zRanges) {
+                    const child = { minX, maxX, minZ, maxZ, depth: rectangle.depth + 1 };
+                    if (rectangleIntersectsDisk(child, radiusSquared)) next.push(child);
+                }
+            }
+        }
+        representatives.sort(compareOffsets);
+        for (const candidate of representatives) {
+            const key = `${candidate.dx},${candidate.dz}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                generated.push(candidate);
+            }
+        }
+        level = next;
+    }
+    return generated;
+}
+
+/** Deterministic circular offsets for the selected strategy, with stable distance/X/Z ties. */
+export function balancedCandidateOffsets({ radius = 4, step = 2, strategy = 'stepped', bisectDepth = 2 } = {}) {
+    assertGenerationOptions({ radius, step, strategy, bisectDepth });
+    if (strategy === 'all') return Object.freeze(allOffsets(radius));
+    if (strategy === 'stepped') return Object.freeze(steppedOffsets(radius, step));
+    return Object.freeze(bisectOffsets(radius, step, bisectDepth));
 }
 
 function limits(maxWorldReads, maxDurationMs) {
@@ -39,9 +132,10 @@ function limits(maxWorldReads, maxDurationMs) {
     }
 }
 
-/** Read-only, first-valid balanced site search. No block edits are exposed or performed here. */
+/** Read-only balanced site search. No block edits are exposed or performed here. */
 export async function planBalancedSchematicSite(bot, schematic, {
-    Vec3Class, radius = 4, threshold = 9, step = 2, selection = 'first_valid',
+    Vec3Class, radius = 4, threshold = 9, strategy = 'stepped', step = 2, bisectDepth = 2,
+    selection = 'first_valid',
     attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
     now = () => performance.now(), yieldControl = defaultYield,
     maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS,
@@ -49,7 +143,10 @@ export async function planBalancedSchematicSite(bot, schematic, {
     if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > MAX_THRESHOLD) {
         throw new RangeError(`balanced threshold must be an integer from 1 to ${MAX_THRESHOLD}`);
     }
-    if (!['first_valid', 'best'].includes(selection)) throw new RangeError('balanced selection must be first_valid or best');
+    if (!['first_valid', 'exhaustive', 'best'].includes(selection)) {
+        throw new RangeError('balanced selection must be first_valid or exhaustive');
+    }
+    const effectiveSelection = selection === 'best' ? 'exhaustive' : selection;
     if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function') {
         throw new TypeError('balanced planning requires read-only block inspection and a vector implementation');
     }
@@ -58,7 +155,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
     const plan = snapshotSchematicPlan(schematic);
     if (plan.cells.length > MAX_VOLUME) throw new RangeError('balanced plan volume exceeds runtime maximum');
     const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
-    const offsets = balancedCandidateOffsets({ radius, step });
+    const offsets = balancedCandidateOffsets({ radius, step, strategy, bisectDepth });
     const started = now();
     if (!Number.isFinite(started)) throw new TypeError('monotonic clock must return a finite number');
     let reads = 0;
@@ -109,13 +206,14 @@ export async function planBalancedSchematicSite(bot, schematic, {
             snapshots.push(observed);
             if (!schematicCellMatches(observed, cell)) {
                 obstructions++;
-                if (isProtectedSiteObstruction(observed)) {
-                    firstUnsafe ??= `Protected or unsafe obstruction at ${position.x},${position.y},${position.z}`;
+                if (!isSafeBalancedSiteMismatch(observed, cell)) {
+                    firstUnsafe ??= `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`;
                     rejected = true;
                     break;
                 }
                 // A partial score can only be pruned if the strict threshold or incumbent is unreachable.
-                if (obstructions >= threshold || (incumbent && obstructions >= incumbent.obstructions)) {
+                if (obstructions >= threshold || (effectiveSelection === 'exhaustive' && incumbent &&
+                    obstructions >= incumbent.obstructions)) {
                     rejected = true;
                     break;
                 }
@@ -132,9 +230,9 @@ export async function planBalancedSchematicSite(bot, schematic, {
             const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots), complete: true });
             const candidate = { dx: offset.dx, dz: offset.dz, obstructions, complete: true, site };
             if (!incumbent || candidate.obstructions < incumbent.obstructions) incumbent = candidate;
-            if (selection === 'first_valid' || candidate.obstructions === 0) {
+            if (effectiveSelection === 'first_valid' || candidate.obstructions === 0) {
                 return Object.freeze({ ...candidate, search: Object.freeze({ reads, candidatesVisited,
-                    candidatesTotal: offsets.length, strategy: 'stepped', step, selection }) });
+                    candidatesTotal: offsets.length, strategy, step, bisectDepth, selection: effectiveSelection }) });
             }
         }
         if (candidatesVisited < offsets.length) {
@@ -144,7 +242,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
     }
 
     if (incumbent) return Object.freeze({ ...incumbent, search: Object.freeze({ reads, candidatesVisited,
-        candidatesTotal: offsets.length, strategy: 'stepped', step, selection }) });
+        candidatesTotal: offsets.length, strategy, step, bisectDepth, selection: effectiveSelection }) });
     if (firstUnsafe) throw planningError('SCHEMATIC_SITE_UNSAFE', `No threshold-eligible balanced candidate passed site inspection: ${firstUnsafe}`);
     throw planningError('SCHEMATIC_NO_SITE', 'No fully inspected balanced candidate met the strict obstruction threshold');
 }
