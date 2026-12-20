@@ -100,6 +100,8 @@ async function executeSchematicMode(bot, schematic, {
     planOptions = {},
     isInterrupted = () => Boolean(bot?.interrupt_code),
     isTemporaryInterruption = () => false,
+    continuationCandidate = null,
+    validateContinuationSupport = null,
     now,
     yieldControl,
     maxWorldReads,
@@ -115,6 +117,7 @@ async function executeSchematicMode(bot, schematic, {
     }
     if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' ||
         (plan !== null && typeof plan !== 'function') ||
+        (validateContinuationSupport !== null && typeof validateContinuationSupport !== 'function') ||
         typeof isInterrupted !== 'function' || typeof isTemporaryInterruption !== 'function') {
         throw new TypeError('execution lifecycle callbacks must be functions');
     }
@@ -140,6 +143,7 @@ async function executeSchematicMode(bot, schematic, {
     let handle = recovery;
     let candidate = record?.candidate ?? null;
     let identity = record?.identity ?? null;
+    let continuationMissing = null;
     let primaryError;
     let outcome;
 
@@ -161,12 +165,25 @@ async function executeSchematicMode(bot, schematic, {
     };
 
     try {
-        if (recovery) {
+        if (recovery && continuationCandidate) {
+            throw executionError('SCHEMATIC_CONTINUATION_INVALID', 'A remembered continuation cannot revive a live recovery handle');
+        } else if (recovery) {
             // Reuse the retained operation and its exact transformed plan only.
             if (record.candidate !== candidate || record.origin.x !== candidate.site.plan.origin.x ||
                 record.origin.y !== candidate.site.plan.origin.y || record.origin.z !== candidate.site.plan.origin.z) {
                 throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Retained schematic origin or plan identity changed');
             }
+        } else if (continuationCandidate) {
+            if (mode !== 'delicate' || continuationCandidate.complete !== true ||
+                continuationCandidate.site?.complete !== true || !continuationCandidate.site?.plan ||
+                !continuationCandidate.site?.attemptIdentity || continuationCandidate.dx !== 0 || continuationCandidate.dz !== 0) {
+                throw executionError('SCHEMATIC_CONTINUATION_INVALID', 'A complete fixed-origin continuation analysis is required');
+            }
+            candidate = continuationCandidate;
+            identity = candidate.site.attemptIdentity;
+            check();
+            handle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity, options });
+            record = getSchematicRecoveryRecord(handle);
         } else {
             identity = captureSchematicAttemptIdentity(bot);
             const selectedPlan = mode === 'raise' ? planRaiseSchematicSite :
@@ -196,6 +213,34 @@ async function executeSchematicMode(bot, schematic, {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'A reviewed obstruction changed since site-clear confirmation');
         }
         const clearable = [];
+        if (continuationCandidate) {
+            continuationMissing = [];
+            const exact = [];
+            for (let index = 0; index < candidate.site.plan.cells.length; index++) {
+                const cell = candidate.site.plan.cells[index];
+                const observed = fresh.snapshots[index];
+                if (schematicCellSatisfied(observed, cell)) {
+                    exact.push(index);
+                } else if (!schematicAirNames.has(cell.name) && schematicAirNames.has(observed.name)) {
+                    continuationMissing.push(index);
+                } else {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE',
+                        `Continuation found a conflicting cell at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+            }
+            if (continuationMissing.length && typeof validateContinuationSupport !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Continuation requires a verifier for every missing cell support');
+            }
+            for (const index of continuationMissing) {
+                const cell = candidate.site.plan.cells[index];
+                if (await validateContinuationSupport({ bot, cell, candidate, snapshots: fresh.snapshots,
+                    identity, phase: 'preflight' }) !== true) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE',
+                        `Continuation cannot verify placement support at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+            }
+            for (const index of exact) record.completed.add(index);
+        }
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
@@ -356,6 +401,12 @@ async function executeSchematicMode(bot, schematic, {
                 continue;
             }
 
+            if (continuationCandidate && await validateContinuationSupport({ bot, cell, candidate,
+                snapshots: current.snapshots, identity, phase: 'before-place' }) !== true) {
+                throw executionError('SCHEMATIC_SITE_CHANGED',
+                    `Continuation support changed before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+
             operation.uncertainEdit = true;
             await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class,
                 sourceIdentity, options: record.options, recovery: handle }));
@@ -385,7 +436,9 @@ async function executeSchematicMode(bot, schematic, {
             schematicCellMatches(snapshot, candidate.site.plan.cells[index])))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }
-        outcome = Object.freeze({ status: 'completed', ...(includeModeMetadata ? { mode, origin: selectedOrigin(candidate) } : {}), recovery: null,
+        outcome = Object.freeze({ status: continuationCandidate && continuationMissing.length === 0 ? 'already-complete' : 'completed',
+            ...(continuationCandidate ? { firstMissingIndex: continuationMissing[0] ?? null } : {}),
+            ...(includeModeMetadata ? { mode, origin: selectedOrigin(candidate) } : {}), recovery: null,
             completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)) });
         await clean();
         check();
@@ -463,6 +516,25 @@ export function executeSchematic(bot, schematic, {
         planOptions: { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold,
             strategy: resolved.strategy, step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth },
     }, 'balanced', true);
+}
+
+/** Execute only the cells proven missing by a complete fixed-site continuation analysis. */
+export function executeSchematicContinuation(bot, candidate, options = {}) {
+    if (!candidate?.site?.plan) {
+        return Promise.reject(executionError('SCHEMATIC_CONTINUATION_INVALID', 'A complete continuation analysis is required'));
+    }
+    return executeSchematicMode(bot, candidate.site.plan, {
+        ...options,
+        continuationCandidate: candidate,
+        recovery: null,
+        clearSite: false,
+        digObstruction: null,
+    }, 'delicate', true).then((result) => {
+        if (result.status !== 'interrupted' || !result.recovery) return result;
+        // A later explicit continue must re-analyze the world; never expose/revive a live handle.
+        invalidateSchematicRecovery(result.recovery, 'continuation-interrupted');
+        return Object.freeze({ ...result, recovery: null });
+    });
 }
 
 /** Explicitly cancel an active or pending operation; cancellation is never resumable. */

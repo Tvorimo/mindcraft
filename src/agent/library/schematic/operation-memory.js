@@ -246,6 +246,11 @@ export function createSchematicOperationMemory({
             return state.currentIdentity;
         },
 
+        /** Check whether an asynchronous explicit action still owns latest-operation memory. */
+        isCurrent(operationIdentity) {
+            return operationIdentity === state.currentIdentity;
+        },
+
         /** Read the local journal at most once per instance; no startup read is implicit. */
         read() {
             const token = identity();
