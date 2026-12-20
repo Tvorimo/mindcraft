@@ -1,61 +1,165 @@
-# Player Guide
+# Mindcraft Player Guide
 
-This is the canonical player-facing guide for Mindcraft. Schematic builds use locally supplied compiled files and the registered named-parameter actions described here.
+This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For developer setup, parser boundaries, and offline verification, see the [developer README](README.md#schematic-runtime-developer-notes).
 
-Placement mode, orientation, coordinates, and balanced-search controls are available as optional named parameters on the existing build action and in the corresponding model JSON command. Omitted values inherit local configuration or built-in defaults.
+## Registered commands
+
+These names are registered in the current runtime. The bot can explain command-specific arguments when you ask it; schematic commands and their exact options are documented in detail in this guide.
+
+### Information and lookup
+
+| Command | Purpose |
+| --- | --- |
+| `!listSchematics` | List exact compiled pack/name/release/format entries available locally, with validated declared dimensions. |
+| `!stats` | Report the bot's location, health, hunger, and time of day. |
+| `!inventory` | Show the bot's inventory. |
+| `!nearbyBlocks` | Report nearby blocks. |
+| `!blockAt` | Inspect a block at coordinates, including state such as facing or half. |
+| `!locate` | Locate a player, nearest entity/block type, or entity by id without travelling there. |
+| `!describeBlocks` | List nearest blocks of a requested type. |
+| `!scanBlocks` | Inspect blocks in a box between two corners; boxes up to 2,048 blocks also get a top-down layer map. |
+| `!craftable` | Show items craftable from the bot's inventory. |
+| `!entities` | List nearby players and entities with their ids. |
+| `!modes` | Show available automatic modes, documentation, and on/off status. |
+| `!getCraftingPlan` | Show a requested item's crafting ingredients and inventory shortfall. |
+
+### Movement, building, and survival
+
+| Command | Purpose |
+| --- | --- |
+| `!goTo` | Travel to a player, nearest entity/block type, entity id, or position. |
+| `!follow` | Follow a player or entity for a duration; interruption ends following. |
+| `!moveAway` | Move away from the current location by a distance. |
+| `!placeHere` | Place one block at the current location; not for building structures. |
+| `!fillBlocks` | Fill a box with one block type, or clear it with air. |
+| `!collectBlocks` | Collect nearby blocks of a requested type. |
+| `!goToBed` | Travel to a bed and sleep. |
+| `!stay` | Stay in place while still defending against danger and picking up nearby drops; this does not rest or heal. |
+| `!digDown` | Dig downward a requested distance, stopping for water, lava, or a large drop. |
+| `!goToSurface` | Move to the highest block above the bot, usually the surface. |
+| `!lookAt` | Look at a target and describe what is visible. |
+| `!useOn` | Use a tool or the bot's hand on a target. |
+
+### Items, crafting, and trading
+
+| Command | Purpose |
+| --- | --- |
+| `!givePlayer` | Give inventory items to a player. |
+| `!consume` | Eat or drink an item. |
+| `!equip` | Equip an item. |
+| `!putInChest` | Put items into the nearest or specified chest. |
+| `!takeFromChest` | Take items from the nearest or specified chest. |
+| `!viewChest` | View item counts in the nearest or specified chest. |
+| `!discard` | Discard items from inventory. |
+| `!craftRecipe` | Craft a recipe a requested number of times. |
+| `!smeltItem` | Smelt an item in a furnace; the bot may place a furnace it carries if none is nearby. |
+| `!clearFurnace` | Take all items out of a furnace. |
+| `!showVillagerTrades` | Show a specified villager's trades. |
+| `!tradeWithVillager` | Trade with a specified villager. |
+
+### Agent controls and coordination
+
+| Command | Purpose |
+| --- | --- |
+| `!newAction` | Request a custom behavior not covered by a registered command. Code writing is disabled by default and requires the explicitly insecure `allow_insecure_coding` setting. |
+| `!stop` | Stop currently executing actions and commands, including schematic work. |
+| `!stfu` | Operator-only: stop chatting and self-prompting without stopping the current action. |
+| `!restart` | Operator-only: restart the agent process. |
+| `!clearChat` | Operator-only: clear the bot's conversation history. |
+| `!attack` | Attack a nearby entity, entity id, or named player until it dies or escapes. |
+| `!setMode` | Turn an automatic behavior mode on or off. |
+| `!goal` | Set an ongoing goal for continuous self-prompting. |
+| `!endGoal` | End self-prompting and the current goal action. |
+| `!messageBot` | Send another bot (or all bots) a message for its next prompt; bots do not hear ordinary player chat. |
+| `!setTimer` | Set a timer that prompts the bot with a message when it expires; up to three timers can run at once. |
+
+### Schematic commands
+
+| Command | Purpose |
+| --- | --- |
+| `!previewSchematicMaterials` | Show a non-destructive, active-registry-verified survival material preview for one exact compiled schematic. |
+| `!buildSchematic` | Build one exact compiled schematic at the bot's floored position or an optional explicit coordinate triple. |
+| `!continueSchematic` | Explicitly analyze and, when policy allows, continue the latest remembered operation at its saved site. |
 
 ## Schematic setup and configuration
 
-Place compiled schematics in the configured `SCHEMATICS_DIR` (or the local `tmp/schematics` directory). The runtime does not compile source packs or download schematic content for you. The eight placement settings below belong in `settings.js`; command-level named options, when supplied, override local settings, which override the built-in defaults. Omitted or `null` command options inherit, and a radius of `0` is valid.
+The runtime consumes compiled schematic files that you supply locally; it does not compile or download packs. The directory is selected in this order: `SCHEMATICS_DIR` environment variable, `schematics_dir` in [`settings.js`](settings.js), then the ignored local `tmp/schematics` directory. Relative paths are based at the runtime repository. Use `!listSchematics` to discover exact names. When both `.schem` (Sponge) and `.schematic` (MCEdit) variants match, select `format`; the runtime does not guess or fall back to another release, pack, or format.
 
-| Setting | Built-in default | Accepted values |
+The eight local keys and built-in defaults are:
+
+| `settings.js` key | Default | Accepted values |
 | --- | --- | --- |
 | `schematic_placement_mode` | `delicate` | `delicate`, `raise`, `balanced`; `destructive` is refused as not yet enabled |
 | `schematic_continuation_policy` | `ask` | `ask`, `allow`, `deny`, `off` |
 | `schematic_balanced_radius` | `4` | Integer `0`–`16` |
-| `schematic_balanced_threshold` | `9` | Integer `1`–`4097`; strict full-grid mismatch threshold |
+| `schematic_balanced_threshold` | `9` | Integer `1`–`4097`, strict full-grid mismatch threshold |
 | `schematic_balanced_strategy` | `stepped` | `all`, `stepped`, `bisect` |
 | `schematic_balanced_step` | `2` | Integer `1`–`16` |
 | `schematic_balanced_policy` | `first_valid` | `first_valid`, `exhaustive` |
 | `schematic_balanced_bisect_depth` | `2` | Integer `0`–`3` |
 
-Example configuration:
+Example local settings fragment:
 
 ```js
 {
-    "schematic_placement_mode": "balanced",
-    "schematic_continuation_policy": "ask",
-    "schematic_balanced_radius": 4,
-    "schematic_balanced_threshold": 9,
-    "schematic_balanced_strategy": "stepped",
-    "schematic_balanced_step": 2,
-    "schematic_balanced_policy": "first_valid",
-    "schematic_balanced_bisect_depth": 2
+    schematic_placement_mode: 'balanced',
+    schematic_continuation_policy: 'ask',
+    schematic_balanced_radius: 4,
+    schematic_balanced_threshold: 9,
+    schematic_balanced_strategy: 'stepped',
+    schematic_balanced_step: 2,
+    schematic_balanced_policy: 'first_valid',
+    schematic_balanced_bisect_depth: 2,
 }
 ```
 
-Balanced mode is a one-operation intent to clear only reviewed vegetation after complete preflight and fresh exact-state checks; it does not authorize terrain or structure demolition, and type allowlisting cannot prove vegetation is natural. Delicate mode is the default fixed-origin choice: it places missing non-air cells only into air, retains exact existing states, and refuses occupied mismatches or occupied cells where the grid expects air. Delicate ignores legacy clearing intent and never digs, relocates, lays a foundation, or scaffolds. Raise keeps X/Z fixed and searches upward from the requested Y for the lowest safe site (at most 32 blocks higher). It can place a conservative dirt foundation only into verified air above stable ground, then places the full schematic in deterministic order. It refuses occupied/unknown sites, missing active dimension bounds, unsafe or unsupported states, intersecting entities, unreachable edits, and exhausted inspection limits before mutation. Raise never digs, grades terrain, clears a path, or uses arbitrary scaffolding; automatic recovery and reconstruction of a partially laid foundation are disabled. Destructive placement and multi-elevation terrain grading are deferred; invalid configuration is rejected rather than silently ignored.
+For every key, precedence is explicit named command option → local setting → built-in default. An omitted or `null` command option inherits; zero radius is valid. Invalid configured values are reported before world mutation, even if that field is overridden for one request. The build options are `mode`, `orientation`, `format`, `clearSite`, `x`, `y`, `z`, `continuationPolicy`, `radius`, `threshold`, `strategy`, `step`, `selection`, and `bisectDepth`. `previewSchematicMaterials` accepts `pack`, `name`, and optional `format`; `continueSchematic` accepts only optional `continuationPolicy` and takes no selection or coordinates.
 
-## Player commands
+## Punctuation-free schematic chat examples
 
-Use `listSchematics` to discover exact compiled pack and schematic names. `previewSchematicMaterials` provides a non-destructive inventory preview. `buildSchematic` accepts the required exact `pack` and `name`, with optional `format`, `mode`, `orientation`, `x`/`y`/`z`, and balanced-search settings (`radius`, `threshold`, `strategy`, `step`, `selection`, and `bisectDepth`). The default target is the bot's floored position; explicit coordinates must be a complete finite triple and are floored once. Cardinal orientation is north (authored identity), east, south, or west; custom anchors and Offset are applied once before reporting the selected transformed grid minimum.
+Replace `Andy` with the bot's actual name, and replace the example pack and schematic with names shown by `!listSchematics`.
 
-The usual model command uses named parameters, for example `{"name":"buildSchematic","params":{"pack":"my-pack","name":"hall","mode":"balanced","orientation":"east"}}`. For player chat, address the bot by its name: `Andy, build pack1/04_pagoda balanced facing east`. The concise equivalent is `!buildSchematic pack1 04_pagoda balanced east`. Replace `Andy` with the bot's actual name. Optional balanced-search settings and explicit coordinates use named assignments only, such as `radius=3` or `x=10 y=64 z=-4`; coordinates must be supplied as a complete finite triple. Do not use positional coordinate placeholders.
+- Addressed build: `Andy, build example-pack/example-schematic balanced facing east`
+- Concise bang build: `!buildSchematic example-pack example-schematic balanced east`
+- Advanced balanced options: `Andy, build example-pack/example-schematic balanced radius=3 threshold=8 strategy=all step=2 selection=exhaustive bisectDepth=1`
+- Addressed continuation: `Andy, continue the last schematic`
+- Concise continuation: `!continueSchematic`
 
-Continue the latest remembered schematic with `Andy, continue the last schematic` or `!continueSchematic`; continuation uses its remembered location and does not take guessed coordinates. These deterministic player-chat forms are normalized through the same named-parameter command validation used by the model JSON interface. Malformed recognized schematic requests are refused rather than sent to the model or partially parsed as a legacy command, and a request addressed to another known bot is not run locally. Unrelated supported legacy commands remain available.
+These chat forms need no quotes, parentheses, or coordinate placeholders. The simple build targets the bot's floored position. If you need an explicit target, use all three finite named assignments, such as `x=10 y=64 z=-4`; partial coordinates are rejected. Balanced search assignments are named, not positional, and require `balanced` mode. Malformed recognized requests are refused rather than sent to the model or partially interpreted as another command. A request addressed to another known bot is not executed locally. Ordinary actions and unrelated legacy commands remain available.
 
-## Placement choices and safety
+The model interface remains a named-parameter JSON command, for example:
 
-Balanced search checks horizontal candidates within the configured circular radius at the requested fixed Y; it does not follow slopes or grade hillsides. `all` checks every integer offset, `stepped` checks only coordinate multiples of the configured step, and `bisect` samples disk-intersecting rectangles breadth-first. Bisect chooses the in-circle integer point nearest each rectangle midpoint (ties by X then Z), deduplicates candidates, and stops at the configured depth or when both rectangle spans are no larger than the step. Depth `0` checks only the anchor. Stepped and bisect are sampling strategies, so they can miss a safe site between sampled candidates.
+```command
+{"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"balanced","orientation":"east"}}
+```
 
-Candidates are ordered by squared distance from the anchor, then X, then Z. `first_valid` selects the first fully inspected candidate; `exhaustive` selects the candidate with the fewest full-grid mismatches, keeping generation order on ties and stopping if it finds zero. The threshold is strict: the complete declared grid must have fewer mismatches than the configured threshold (`1`–`4097`). A mismatch includes missing blocks and occupied cells where the schematic expects air; the threshold is a site-selection score, not permission to dig. Effective balanced mode, including a configured balanced default, authorizes only the narrow reviewed vegetation class after full preflight and fresh exact-state checks, without an extra clearing prompt. Terrain, structures, and other unclassified obstructions remain protected, and destructive placement is not enabled.
+## Modes, orientation, and safety
 
-Balanced planning is bounded to 250,000 world reads and two seconds across its candidate search. Raise is separately bounded to a footprint of 256 columns, schematic height 64, rise/foundation depth 32, 4,096 planned edits, 100,000 inspection reads, two seconds, and 4,096 entities. Raise uses the active dimension codec bounds, checks the complete declared volume, support and direct placement reach, and requires a complete safe plan before its first edit. If a budget is exhausted, no partial plan is selected. All modes retain fresh world validation; settings do not replace it or authorize demolition.
+- **Delicate** is the default fixed-origin mode. It preserves the requested site, retains exact matching states, and places missing non-air cells only into air. It refuses occupied mismatches, occupied cells where the schematic expects air, unsafe/unknown states, and incomplete inspection. It never digs, clears, relocates, lays a foundation, or scaffolds; `clearSite` cannot make it destructive.
+- **Raise** keeps X/Z fixed and searches upward from the requested Y for the lowest safe site, at most 32 blocks higher. It may place a conservative dirt foundation only into verified air over stable ground, then places the full schematic in deterministic order. It never digs, grades terrain, clears a path, or uses arbitrary scaffolding. Unsafe, unknown, unreachable, unsupported, over-budget, or uninspectable sites fail before edits; automatic raise recovery and reconstruction of an uncertain partial foundation are disabled.
+- **Balanced** searches horizontal candidates within a circle at the requested fixed Y; it does not follow slopes. `all` checks every integer offset, `stepped` samples step-multiple offsets, and `bisect` samples disk-intersecting rectangles breadth-first. The last two can miss a safe site between samples. `all` and `stepped` candidates sort by squared distance, then X, then Z; `bisect` uses that order within each breadth-first level, not across levels. `first_valid` selects the first fully inspected safe candidate; `exhaustive` chooses the fewest full-grid mismatches, with generation order breaking ties and early stop at zero. A candidate must have strictly fewer full-grid mismatches than `threshold`; intended-air obstructions count. Threshold is a site-selection score, never permission to dig.
 
-## Materials and continuation
+An effective balanced mode (including a balanced local default) permits only the reviewed ordinary vegetation allowlist for that operation after complete preflight and fresh exact-state checks; it does not need a second clearing prompt. The legacy `clearSite` option is not a general approval: delicate and raise still do not clear, and no option can authorize terrain or structure removal. The allowlist identifies block types and cannot prove that vegetation was naturally generated or not player-placed. Dirt, grass blocks, stone, snow, sand, gravel, structures, and unknown or unclassified obstructions remain protected in every mode.
 
-The runtime remembers only one compact latest operation per checkout in ignored `tmp/last_schematic_op.json`: pack, schematic name, exact release and format, selected grid-minimum origin, cardinal orientation, and placement mode. It is local shared memory, not per-bot history; bots using the same checkout can replace the same latest record. Missing, corrupt, unsafe, or unwritable memory disables continuation with a warning but does not disable ordinary new builds. No remembered operation runs automatically on startup, and the record contains no approval, progress, source snapshot, world identity, or ownership proof, so an explicit continuation must reload the exact current release/format and validate the selected world afresh.
+North is authored identity; east, south, and west are successive clockwise cardinal turns, independent of the bot's facing. The default target is the bot's floored position; optional `x`, `y`, and `z` must be supplied together and are floored once. The transform preserves the full declared grid, including air margins. A schematic's optional authored `MindcraftAnchor` and Sponge `Offset` are composed once; with an anchor, the anchor pivot is placed at the requested target, so the selected transformed grid minimum may differ from that pivot. Without an authored anchor, the declared grid minimum is the target. The bot reports the selected grid minimum, orientation, and mode.
 
-Use the explicit `continueSchematic` action to select the latest remembered operation; it takes no guessed coordinates. Continuation policy precedence is an explicit `continuationPolicy` option, then `schematic_continuation_policy`, then `ask`. `ask` performs read-only full-grid analysis and requests one transient yes/no decision; a yes is followed by fresh validation before placement. `allow` still requires an explicit continue request and the same complete validation. `deny` refuses remembered continuation, and `off` disables remembered continuation only—it does not weaken ordinary build obstruction safety. Continuation never searches for another site, clears or digs, or resumes automatically. It retains exact matching cells, locates the first missing cell in bottom-up x-fastest order, and places missing cells only after every declared cell and required support is verifiable. Raise continuation is refused unless its foundation can be fully verified; the compact journal stores no foundation plan, so ambiguous partial foundations are not reconstructed.
+`!previewSchematicMaterials` inspects inventory and the active registry without changing the world, inventory, or source. A survival build also prints the preview before placement. Variant, multipart, or unverified item mappings stay unresolved; listed counts do not guarantee that items are obtainable or that the server can place the build.
 
-The journal cannot prove that the current world is the same world as the original operation, that the reloaded source bytes are unchanged, or that matching blocks belong to the bot or requesting player. Exact state equality is not ownership evidence. Source content is interpreted from the currently reloaded exact release and format, and continuation uses only the currently selected connection and dimension; any observable lifecycle change cancels the attempt. Ask decline, cancellation, replacement, or changed site performs no continuation writes, and stale callbacks cannot remove a newer journal entry.
+## Remembering, continuing, and cancelling
+
+After selecting a site, the runtime remembers one latest operation per local checkout: exact pack/name/release/format, selected grid minimum, orientation, and mode. It is shared by bots using that checkout, not per-player history. Missing, corrupt, unsafe, or unwritable memory disables continuation with a warning, not ordinary new builds. Nothing runs on startup. The record contains no approval, progress, source snapshot, world identity, or ownership proof; exact matching blocks do not prove who placed them.
+
+Continue explicitly with the addressed or bang example above. The remembered selection and site are analyzed without coordinates or another site search. `continuationPolicy` precedence is explicit option → local `schematic_continuation_policy` → `ask`:
+
+- `ask` performs read-only full-grid analysis, asks once for a transient yes/no, and freshly validates after yes.
+- `allow` still requires your explicit continue request and full fresh validation.
+- `deny` refuses remembered continuation.
+- `off` disables remembered continuation only; it does not weaken ordinary build safety.
+
+Continuation reloads the exact remembered release/format, retains exact cells, and starts at the first missing cell in deterministic bottom-up, X-fastest order after verifying the whole declared volume and support. Occupied mismatches, intended-air obstructions, unknown/unloaded cells, or unverified support reject before writes. It never searches, clears, digs, or resumes automatically. Raise continuation is refused if its foundation cannot be fully verified. The compact record cannot prove that the current world/source bytes are unchanged or establish ownership; observable connection, dimension, or lifecycle changes cancel the attempt.
+
+Use `!stop` to stop current commands/actions; an explicit stop or replacement invalidates pending schematic recovery. Death, disconnect, respawn, changed world, declined/expired confirmation, or cancellation also prevents continuation writes. An eligible temporary interruption may allow repeating the same `!buildSchematic` selection to resume its in-process operation after cleanup and fresh validation; this is separate from the latest-operation continuation journal. There is no detached retry loop or automatic revival of cancelled work.
+
+## Deferred work: demolition and tundra/hill grading
+
+Destructive placement is not implemented. Selecting `destructive` in settings or requesting it through chat/model input fails closed with a not-yet-enabled message; it does not silently become another mode and starts no build or clearing. Balanced mode never authorizes demolition of terrain or structures, regardless of threshold. Multi-elevation hillside/tundra grading—including flattening snow, hard terrain, sand, or gravel—is also deferred. A candidate with these obstructions is rejected even below threshold. Choose another safe site or use supported raise behavior where its checks succeed; no mode promises to grade slopes or reconstruct terrain.

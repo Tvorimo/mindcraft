@@ -236,3 +236,18 @@ test('effective balanced build mode clears reviewed vegetation without a redunda
         assert.equal(fixture.world.get('0,64,0').name, 'stone');
     });
 });
+
+test('registered schematic command metadata exposes the documented named options', () => {
+    const specs = getCommandSpec();
+    const build = specs.find((command) => command.name === 'buildSchematic');
+    const preview = specs.find((command) => command.name === 'previewSchematicMaterials');
+    const continuation = specs.find((command) => command.name === 'continueSchematic');
+
+    assert.deepEqual(build.params.map(({ name }) => name), [
+        'pack', 'name', 'format', 'clearSite', 'mode', 'orientation', 'x', 'y', 'z',
+        'continuationPolicy', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth',
+    ]);
+    assert.deepEqual(preview.params.map(({ name }) => name), ['pack', 'name', 'format']);
+    assert.deepEqual(continuation.params.map(({ name }) => name), ['continuationPolicy']);
+    assert.ok(build.params.filter(({ name }) => ['x', 'y', 'z'].includes(name)).every(({ optional }) => optional));
+});
