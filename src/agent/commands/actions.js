@@ -8,7 +8,7 @@ import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USE
 import { discoverSchematics, selectSchematic } from '../library/schematic/catalog.js';
 import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.js';
 import { readValidatedSchematicTree } from '../library/schematic/readers.js';
-import { createActiveRegistryAdapter } from '../library/schematic/registry.js';
+import { createActiveRegistryAdapter, previewSchematicMaterials } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeBalancedSchematic } from '../library/schematic/executor.js';
 import { Vec3 } from 'vec3';
@@ -171,6 +171,24 @@ async function prepareSchematicBuild(agent, pack, name, format) {
     };
     schematicBuilds.set(agent, build);
     return build;
+}
+
+function renderSurvivalMaterialPreview(agent, build) {
+    const inventoryItems = typeof agent.bot.inventory?.items === 'function' ? agent.bot.inventory.items() : null;
+    if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new Error('connected bot inventory stack API returned an invalid snapshot');
+    const preview = previewSchematicMaterials(build.schematic, build.registry, inventoryItems);
+    const lines = [`Survival material preview for ${build.pack}/${build.name}@${build.version} (non-destructive; not a guarantee of obtainability or placement):`];
+    if (preview.items.length === 0) lines.push('- No fully verified gatherable item requirements.');
+    for (const item of preview.items) {
+        const inventory = item.available === null ? 'available/shortfall unknown (inventory snapshot unavailable)' :
+            `available ${item.available}, shortfall ${item.shortfall}`;
+        lines.push(`- ${item.itemName} (registry item ${item.itemId}): required ${item.required}, ${inventory}`);
+    }
+    if (preview.unresolved.length > 0) {
+        lines.push('Unresolved states (no quantity claimed):');
+        for (const entry of preview.unresolved) lines.push(`- ${entry.state}: ${entry.reason}`);
+    }
+    return lines.join('\n');
 }
 
 function runAsAction (actionFn, resume = false, timeout = -1, { returnOnInterrupt = false } = {}) {
@@ -680,6 +698,25 @@ export const actionsList = [
         })
     },
     {
+        name: '!previewSchematicMaterials',
+        description: 'Show a non-destructive, active-registry-verified survival material preview for one exact compiled schematic. Unproven variants and multipart states remain unresolved.',
+        params: {
+            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'name': { type: 'string', description: 'Exact schematic directory name shown by listSchematics.' },
+            'format': { type: 'string', description: 'Optional exact format (sponge or mcedit) when the catalogue has an ambiguous variant.', optional: true },
+        },
+        perform: runAsAction(async (agent, pack, name, format) => {
+            try {
+                const build = await prepareSchematicBuild(agent, pack, name, format);
+                skills.log(agent.bot, renderSurvivalMaterialPreview(agent, build));
+            } catch (error) {
+                const message = `Schematic material preview failed: ${error.message}`;
+                skills.log(agent.bot, message);
+                return message;
+            }
+        })
+    },
+    {
         name: '!buildSchematic',
         description: 'Build one exact compiled schematic from SCHEMATICS_DIR near your current position. Requires an exact active Java release; unsafe cells, unknown states, unsupported mappings, and obstructions fail closed.',
         params: {
@@ -693,6 +730,9 @@ export const actionsList = [
                 build = await prepareSchematicBuild(agent, pack, name, format);
                 for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
                     skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
+                }
+                if (agent.bot.game?.gameMode !== 'creative' && !agent.bot.modes?.isOn?.('cheat')) {
+                    skills.log(agent.bot, renderSurvivalMaterialPreview(agent, build));
                 }
                 const outcome = await executeBalancedSchematic(agent.bot, build.schematic, {
                     sourceIdentity: build.sourceIdentity,

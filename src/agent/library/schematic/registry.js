@@ -42,3 +42,80 @@ export function createActiveRegistryAdapter(bot) {
 export function isActiveRegistryAdapter(adapter) {
     return ACTIVE_REGISTRY_ADAPTERS.has(adapter);
 }
+
+const SCHEMATIC_AIR = new Set(['air', 'cave_air', 'void_air']);
+
+function sameProperties(left, right) {
+    const leftKeys = Object.keys(left ?? {}).sort();
+    const rightKeys = Object.keys(right ?? {}).sort();
+    return leftKeys.length === rightKeys.length && leftKeys.every((key, index) =>
+        key === rightKeys[index] && String(left[key]) === String(right[key]));
+}
+
+function describeState(cell) {
+    const properties = Object.entries(cell.properties ?? {}).sort(([left], [right]) => left.localeCompare(right));
+    return `${cell.name}${properties.length ? `[${properties.map(([key, value]) => `${key}=${value}`).join(',')}]` : ''}`;
+}
+
+/**
+ * Preview simple, registry-proven survival item requirements without modifying
+ * the schematic, inventory, or world. Variant and multipart consumption is
+ * unresolved unless the active registry proves the one-state/one-drop case.
+ */
+export function previewSchematicMaterials(schematic, adapter, inventoryItems) {
+    if (!isActiveRegistryAdapter(adapter)) throw new TypeError('active registry adapter required');
+    if (!schematic || !Array.isArray(schematic.cells)) throw new TypeError('schematic cells required');
+    if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new TypeError('inventory item snapshot must be an array or unavailable');
+
+    const registry = adapter.registry;
+    const availableById = new Map();
+    for (const stack of inventoryItems ?? []) {
+        const id = stack?.type;
+        const item = Number.isSafeInteger(id) && id >= 0 ? registry.items?.[id] : undefined;
+        if (!item || item.id !== id || typeof item.name !== 'string' || registry.itemsByName?.[item.name] !== item ||
+            !Number.isSafeInteger(stack.count) || stack.count < 0) continue;
+        availableById.set(id, (availableById.get(id) ?? 0) + stack.count);
+    }
+
+    const requiredById = new Map();
+    const unresolvedByState = new Map();
+    const unresolved = (cell, reason) => {
+        const state = describeState(cell);
+        unresolvedByState.set(state, { state, reason });
+    };
+
+    for (const cell of schematic.cells) {
+        if (!cell || typeof cell.name !== 'string' || SCHEMATIC_AIR.has(cell.name)) continue;
+        const definition = adapter.getBlockByName(cell.name);
+        const states = definition?.schematicStates;
+        const canonical = Array.isArray(states) ? states.find((candidate) => candidate?.stateId === cell.stateId &&
+            sameProperties(candidate.properties, cell.properties)) : undefined;
+        if (!definition || definition.name !== cell.name || !canonical || adapter.getBlockByStateId(cell.stateId) !== definition) {
+            unresolved(cell, 'active canonical block state is unavailable');
+            continue;
+        }
+        if (states.length !== 1 || Object.keys(canonical.properties ?? {}).length !== 0) {
+            unresolved(cell, 'variant or multipart consumption is not proven by the active registry');
+            continue;
+        }
+        if (!Array.isArray(definition.drops) || definition.drops.length !== 1) {
+            unresolved(cell, 'a single gatherable item drop is not proven by the active registry');
+            continue;
+        }
+        const itemId = definition.drops[0];
+        const item = Number.isSafeInteger(itemId) ? registry.items?.[itemId] : undefined;
+        if (!item || item.id !== itemId || typeof item.name !== 'string' || registry.itemsByName?.[item.name] !== item ||
+            item.name !== cell.name) {
+            unresolved(cell, 'drop identity does not prove the exact placement inventory item');
+            continue;
+        }
+        requiredById.set(itemId, (requiredById.get(itemId) ?? 0) + 1);
+    }
+
+    const items = [...requiredById.entries()].sort(([left], [right]) => left - right).map(([itemId, required]) => {
+        const available = inventoryItems === null ? null : (availableById.get(itemId) ?? 0);
+        return { itemId, itemName: registry.items[itemId].name, required, available,
+            shortfall: available === null ? null : Math.max(0, required - available) };
+    });
+    return { items, unresolved: [...unresolvedByState.values()].sort((left, right) => left.state.localeCompare(right.state)) };
+}

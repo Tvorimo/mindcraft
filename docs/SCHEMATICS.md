@@ -285,6 +285,30 @@ depend on the connected bot and server. These safeguards are not a gameplay
 ownership classifier and do not prove visual fidelity or vanilla neighbor
 physics.
 
+## Survival material preview
+
+Use `!previewSchematicMaterials` with the same `pack`, `name`, and optional
+`format` selection to inspect a non-destructive survival material preview before
+building. A survival `!buildSchematic` also emits the preview before starting
+placement. The preview reads the active bot inventory and registry only; it does
+not change source states, inventory, or world blocks.
+
+Counts are intentionally limited to canonical, property-free block states whose
+active block registry has exactly one numeric drop ID, and whose active item
+tables resolve that ID to the exact same inventory item required by the current
+single-cell placement adapter. Available quantities match inventory stack IDs,
+not names alone. The runtime does not substitute similarly named items or use a
+different release's registry. States with variants/properties, multipart or
+ambiguous drop rules, missing active item identities, or mismatched placement
+items are listed as unresolved without a guessed item requirement or a raw
+state-count total. If the inventory API is unavailable, availability and
+shortfall are reported as unknown rather than zero.
+
+This is only a registry-backed acquisition summary. A listed item is not a
+guarantee that the player can obtain it under current gameplay conditions, and
+neither listed counts nor a complete preview guarantee that the server can place
+the schematic or that placement will succeed.
+
 An eligible hostile-combat, fire/lava, low-oxygen, or severe-recent-damage
 interruption can retain the original source, origin, options, and confirmed
 cells after cleanup. Repeating `!buildSchematic` with the same pack and name
