@@ -2,7 +2,7 @@
 
 This is the canonical player-facing guide for Mindcraft. Schematic builds use locally supplied compiled files; this guide is an initial foundation, with command, orientation, preview, and continuation details to be expanded alongside their implementation slices.
 
-The placement settings and mode behaviors described below are the planned interface. The resolver is not yet connected to build commands, and the new modes are not yet implemented; existing commands retain their current behavior until the later implementation slices are completed.
+The placement settings and mode behaviors described below are the interface. Mode dispatch is available at the schematic executor boundary, but the resolver is not yet connected to player build commands; command wiring remains a later implementation slice.
 
 ## Schematic setup and configuration
 
@@ -34,7 +34,7 @@ Example configuration:
 }
 ```
 
-Balanced mode is a one-operation intent to clear only reviewed vegetation after complete preflight and fresh exact-state checks; it does not authorize terrain or structure demolition, and type allowlisting cannot prove vegetation is natural. Delicate mode is the default fixed-site, zero-clearing choice. Destructive placement and multi-elevation terrain grading are deferred; invalid configuration is rejected rather than silently ignored.
+Balanced mode is a one-operation intent to clear only reviewed vegetation after complete preflight and fresh exact-state checks; it does not authorize terrain or structure demolition, and type allowlisting cannot prove vegetation is natural. Delicate mode is the default fixed-origin choice: it places missing non-air cells only into air, retains exact existing states, and refuses occupied mismatches or occupied cells where the grid expects air. Delicate ignores legacy clearing intent and never digs, relocates, lays a foundation, or scaffolds. Raise currently fails closed before inspection or edits; its vertical planner and foundation support are not enabled yet, and it never digs. Destructive placement and multi-elevation terrain grading are deferred; invalid configuration is rejected rather than silently ignored.
 
 ## Player commands
 
@@ -46,7 +46,7 @@ Balanced search checks horizontal candidates within the configured circular radi
 
 Candidates are ordered by squared distance from the anchor, then X, then Z. `first_valid` selects the first fully inspected candidate; `exhaustive` selects the candidate with the fewest full-grid mismatches, keeping generation order on ties and stopping if it finds zero. The threshold is strict: the complete declared grid must have fewer mismatches than the configured threshold (`1`–`4097`). A mismatch includes missing blocks and occupied cells where the schematic expects air; the threshold is a site-selection score, not permission to dig. Only the narrow reviewed vegetation class may be cleared after full preflight and fresh exact-state checks. Terrain, structures, and other unclassified obstructions remain protected, and destructive placement is not enabled.
 
-Planning is bounded to 250,000 world reads and two seconds across its candidate search. If either budget is exhausted, no partially inspected candidate is selected. All modes retain safety checks; settings do not replace fresh world validation or authorize demolition. Delicate, raise, cardinal orientation, and anchor/Offset placement behavior are covered by their respective guide sections as those implementation slices are completed.
+Balanced planning is bounded to 250,000 world reads and two seconds across its candidate search. If either budget is exhausted, no partially inspected candidate is selected. All modes retain fresh world validation; settings do not replace it or authorize demolition. Cardinal orientation and anchor/Offset placement behavior will be documented with their implementation slices.
 
 ## Materials and continuation
 

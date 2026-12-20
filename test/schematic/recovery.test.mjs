@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { cancelSchematicExecution, describeSchematicRecovery, executeBalancedSchematic } from '../../src/agent/library/schematic/executor.js';
+import { cancelSchematicExecution, describeSchematicRecovery, executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
@@ -252,6 +252,62 @@ test('interrupted cleanup failure invalidates recovery and reports the actual er
     f.bot.interrupt_code = false;
     await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: handle }),
         { code: 'SCHEMATIC_RECOVERY_INVALID' });
+});
+
+test('delicate interruption cleans before recovery and resumes only the same fixed origin', async () => {
+    const f = fixture(2);
+    let cleanupComplete = false;
+    f.common.cleanup = async ({ reason }) => {
+        await Promise.resolve();
+        f.cleanupReasons.push(reason);
+        cleanupComplete = true;
+    };
+    f.common.placeCell = async ({ bot, cell }) => {
+        assert.equal(cleanupComplete, cell.index === 1);
+        f.placed.push(cell.index);
+        f.world.set(key(cell.position), block(cell.name));
+        if (cell.index === 0) bot.interrupt_code = true;
+    };
+
+    const interrupted = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        isTemporaryInterruption: () => true, clearSite: true });
+    assert.equal(interrupted.status, 'interrupted');
+    assert.equal(interrupted.mode, 'delicate');
+    assert.deepEqual(interrupted.origin, f.schematic.origin);
+    assert.equal(cleanupComplete, true);
+    assert.deepEqual(f.placed, [0]);
+
+    f.bot.interrupt_code = false;
+    const resumed = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        recovery: interrupted.recovery, clearSite: true });
+    assert.equal(resumed.status, 'completed');
+    assert.deepEqual(resumed.origin, f.schematic.origin);
+    assert.deepEqual(resumed.completedWork, [0, 1]);
+    assert.deepEqual(f.placed, [0, 1]);
+    assert.deepEqual(f.cleanupReasons, ['SCHEMATIC_CLEAR_CANCELLED', 'completed']);
+});
+
+test('delicate cleanup failure invalidates recovery without leaving an active operation', async () => {
+    const f = fixture(1);
+    const cleanupFailure = new Error('delicate cleanup failed');
+    let handle;
+    f.common.placeCell = async ({ bot, cell }) => {
+        f.world.set(key(cell.position), block(cell.name));
+        bot.interrupt_code = true;
+    };
+    f.common.cleanup = async ({ recovery }) => { handle = recovery; throw cleanupFailure; };
+
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        isTemporaryInterruption: () => true }), (error) => error instanceof AggregateError &&
+        error.errors.includes(cleanupFailure) && error.errors.some((entry) => entry.code === 'SCHEMATIC_CLEAR_CANCELLED'));
+    assert.equal(describeSchematicRecovery(handle).invalidated, true);
+    f.bot.interrupt_code = false;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {}, recovery: handle }),
+        { code: 'SCHEMATIC_RECOVERY_INVALID' });
+
+    const replacement = fixture(1);
+    const result = await executeSchematic(replacement.bot, replacement.schematic, { ...replacement.common, config: {} });
+    assert.equal(result.status, 'completed');
 });
 
 test('stop failures during pending cleanup remain reported', async () => {

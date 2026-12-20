@@ -158,6 +158,12 @@ export function schematicCellMatches(snapshot, cell) {
     return snapshot.name === cell.name && snapshot.stateId === cell.stateId && sameProperties(snapshot.properties, cell.properties);
 }
 
+/** Expected air occupies part of the declared grid, but any registered air state satisfies it. */
+export function schematicCellSatisfied(snapshot, cell) {
+    return schematicCellMatches(snapshot, cell) ||
+        (AIR_NAMES.has(cell.name) && AIR_NAMES.has(snapshot.name));
+}
+
 export function isProtectedSiteObstruction(snapshot) {
     if (snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
         PROTECTED_NAME.test(snapshot.name) || /^(?:water|lava|powder_snow|fire|cactus|magma_block)$/.test(snapshot.name)) return true;
@@ -185,6 +191,118 @@ function checkClock(now) {
     const value = now();
     if (!Number.isFinite(value)) throw new TypeError('monotonic clock must return a finite number');
     return value;
+}
+
+function sameBlockState(left, right) {
+    return left.name === right.name && left.stateId === right.stateId && left.attached === right.attached &&
+        left.diggable === right.diggable && left.boundingBox === right.boundingBox && sameProperties(left.properties, right.properties);
+}
+
+/** Inspect only the requested transformed origin; delicate mode never searches for another site. */
+export async function planDelicateSchematicSite(bot, schematic, {
+    Vec3Class, attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
+    now = () => performance.now(), yieldControl = yieldToEvents,
+    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+} = {}) {
+    if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function') {
+        throw new TypeError('delicate planning requires read-only block inspection and a vector implementation');
+    }
+    if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
+        throw new RangeError('delicate planning budgets may only be reduced from the runtime maximums');
+    }
+    if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    const plan = snapshotSchematicPlan(schematic);
+    const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const started = checkClock(now);
+    let reads = 0;
+    let missing = 0;
+    const snapshots = [];
+    const check = () => {
+        assertSchematicAttemptCurrent(bot, identity, isInterrupted);
+        if (checkClock(now) - started >= maxDurationMs) {
+            throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its time budget');
+        }
+    };
+
+    for (let index = 0; index < plan.cells.length; index++) {
+        check();
+        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
+        const cell = plan.cells[index];
+        let block;
+        reads++;
+        try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
+        catch { block = null; }
+        check();
+        const observed = captureSchematicBlockState(bot, block, cell.position);
+        if (!schematicCellSatisfied(observed, cell)) {
+            if (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name)) {
+                throw siteError('SCHEMATIC_SITE_UNSAFE',
+                    `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+            missing++;
+        }
+        snapshots.push(observed);
+        if ((index + 1) % 128 === 0 && index + 1 < plan.cells.length) {
+            await yieldControl();
+            check();
+        }
+    }
+    check();
+    const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots), complete: true });
+    return Object.freeze({ dx: 0, dz: 0, obstructions: missing, complete: true, site,
+        search: Object.freeze({ reads, candidatesVisited: 1, candidatesTotal: 1, strategy: 'fixed', selection: 'first_valid' }) });
+}
+
+/** Freshly revalidate a delicate site's exact snapshots before every edit; it never authorizes clearing. */
+export async function revalidateDelicateSchematicSite(bot, candidate, {
+    Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
+    yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+} = {}) {
+    if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
+    if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
+        throw new RangeError('site validation budgets may only be reduced from the runtime maximums');
+    }
+    if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    const site = candidate?.site;
+    if (!site?.plan || !site?.attemptIdentity || candidate.dx !== 0 || candidate.dz !== 0 ||
+        !Array.isArray(site.snapshots) || site.snapshots.length !== site.plan.cells.length) {
+        throw new TypeError('complete fixed-origin delicate candidate required for fresh site validation');
+    }
+    const started = checkClock(now);
+    let reads = 0;
+    const current = [];
+    const check = () => {
+        assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
+        if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh delicate site validation timed out');
+    };
+    for (let index = 0; index < site.plan.cells.length; index++) {
+        check();
+        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh delicate site validation exceeded the world-read budget');
+        const cell = site.plan.cells[index];
+        reads++;
+        let block;
+        try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
+        catch { throw siteError('SCHEMATIC_SITE_UNSAFE', `Cannot freshly inspect ${cell.position.x},${cell.position.y},${cell.position.z}`); }
+        check();
+        const observed = captureSchematicBlockState(bot, block, cell.position);
+        if (!sameBlockState(observed, site.snapshots[index])) {
+            throw siteError('SCHEMATIC_SITE_CHANGED', `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+        }
+        if (!schematicCellSatisfied(observed, cell) &&
+            (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE',
+                `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+        }
+        current.push(observed);
+        if ((index + 1) % 128 === 0 && index + 1 < site.plan.cells.length) {
+            await yieldControl();
+            check();
+        }
+    }
+    check();
+    return Object.freeze({ dx: 0, dz: 0, reads, snapshots: Object.freeze(current) });
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */

@@ -1,7 +1,9 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
-    revalidateBalancedSchematicSite } from './site-validation.js';
+    planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
+    schematicCellSatisfied } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
+import { resolveSchematicPlacementOptions } from './placement-options.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
     invalidateSchematicRecovery, schematicRecoveryError, setSchematicRecoveryEligible,
@@ -18,6 +20,11 @@ function updateCandidateSnapshot(candidate, index, snapshot) {
     snapshots[index] = snapshot;
     const site = Object.freeze({ ...candidate.site, snapshots: Object.freeze(snapshots) });
     return Object.freeze({ ...candidate, site });
+}
+
+function selectedOrigin(candidate) {
+    const { origin } = candidate.site.plan;
+    return Object.freeze({ x: origin.x + candidate.dx, y: origin.y, z: origin.z + candidate.dz });
 }
 
 function sameSnapshot(left, right) {
@@ -73,7 +80,7 @@ function validateRecovery(handle, { bot, sourceIdentity, options }) {
  * adapter; this module never performs inventory writes or digs obstructions.
  * World edits are restricted to the exact plan cell passed to placeCell.
  */
-export async function executeBalancedSchematic(bot, schematic, {
+async function executeSchematicMode(bot, schematic, {
     sourceIdentity = schematic,
     options = {},
     recovery = null,
@@ -86,7 +93,7 @@ export async function executeBalancedSchematic(bot, schematic, {
     settle = async () => {},
     cleanup = defaultCleanup,
     stop = () => {},
-    plan = planBalancedSchematicSite,
+    plan = null,
     planOptions = {},
     isInterrupted = () => Boolean(bot?.interrupt_code),
     isTemporaryInterruption = () => false,
@@ -94,7 +101,7 @@ export async function executeBalancedSchematic(bot, schematic, {
     yieldControl,
     maxWorldReads,
     maxDurationMs,
-} = {}) {
+} = {}, mode = 'balanced', includeModeMetadata = false) {
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
         throw new TypeError('vector implementation and one-cell placement adapter are required');
@@ -103,7 +110,8 @@ export async function executeBalancedSchematic(bot, schematic, {
         (digObstruction !== null && typeof digObstruction !== 'function')) {
         throw new TypeError('site-clear consent callbacks and boolean intent are invalid');
     }
-    if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' || typeof plan !== 'function' ||
+    if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' ||
+        (plan !== null && typeof plan !== 'function') ||
         typeof isInterrupted !== 'function' || typeof isTemporaryInterruption !== 'function') {
         throw new TypeError('execution lifecycle callbacks must be functions');
     }
@@ -158,11 +166,13 @@ export async function executeBalancedSchematic(bot, schematic, {
             }
         } else {
             identity = captureSchematicAttemptIdentity(bot);
-            candidate = await plan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
+            const selectedPlan = plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
+            candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
-            if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true) {
-                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete balanced candidate can be executed');
+            if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
+                (mode === 'delicate' && (candidate.dx !== 0 || candidate.dz !== 0))) {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
             }
             handle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity, options });
             record = getSchematicRecoveryRecord(handle);
@@ -171,7 +181,8 @@ export async function executeBalancedSchematic(bot, schematic, {
         check();
         const validationOptions = { Vec3Class, isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
-        const fresh = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+        const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateBalancedSchematicSite;
+        const fresh = await revalidate(bot, candidate, validationOptions);
         check();
         let authorizedSnapshots = record.siteClearSnapshots;
         if (authorizedSnapshots && authorizedSnapshots.some((snapshot, index) => snapshot &&
@@ -182,6 +193,14 @@ export async function executeBalancedSchematic(bot, schematic, {
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
+            if (mode === 'delicate') {
+                if (!schematicCellSatisfied(existing, cell) &&
+                    (schematicAirNames.has(cell.name) || !schematicAirNames.has(existing.name))) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE',
+                        `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                continue;
+            }
             const placeIntoAir = !schematicAirNames.has(cell.name) && schematicAirNames.has(existing.name);
             if (schematicCellMatches(existing, cell) || placeIntoAir) continue;
             if (isClearableSiteObstruction(existing)) {
@@ -194,6 +213,9 @@ export async function executeBalancedSchematic(bot, schematic, {
             }
         }
         if (clearable.length > 0) {
+            if (mode !== 'balanced') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only balanced mode may clear reviewed site obstructions');
+            }
             if (digObstruction === null) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Reviewed site obstructions cannot be cleared by this execution adapter');
             }
@@ -235,7 +257,7 @@ export async function executeBalancedSchematic(bot, schematic, {
             check();
             if (record.completed.has(cell.index)) continue;
 
-            const current = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+            const current = await revalidate(bot, candidate, validationOptions);
             check();
             for (let index = 0; index < candidate.site.plan.cells.length; index++) {
                 const expected = candidate.site.plan.cells[index];
@@ -245,12 +267,14 @@ export async function executeBalancedSchematic(bot, schematic, {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'A reviewed obstruction changed since site-clear confirmation');
                 }
                 const placeIntoAir = !schematicAirNames.has(expected.name) && schematicAirNames.has(observed.name);
-                if (!schematicCellMatches(observed, expected) && !placeIntoAir &&
+                const satisfied = mode === 'delicate' ? schematicCellSatisfied(observed, expected) : schematicCellMatches(observed, expected);
+                if (!satisfied && !placeIntoAir &&
                     !(authorizedSnapshot && sameSnapshot(observed, authorizedSnapshot) && isClearableSiteObstruction(observed))) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'The build volume changed; execution stopped without clearing uncertain content');
                 }
             }
-            if (schematicCellMatches(current.snapshots[cell.index], cell)) {
+            if (mode === 'delicate' ? schematicCellSatisfied(current.snapshots[cell.index], cell) :
+                schematicCellMatches(current.snapshots[cell.index], cell)) {
                 addCompletedSchematicWork(handle, cell.index);
                 continue;
             }
@@ -313,12 +337,14 @@ export async function executeBalancedSchematic(bot, schematic, {
             operation.uncertainEdit = false;
         }
 
-        const finalValidation = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+        const finalValidation = await revalidate(bot, candidate, validationOptions);
         check();
-        if (finalValidation.snapshots.some((snapshot, index) => !schematicCellMatches(snapshot, candidate.site.plan.cells[index]))) {
+        if (finalValidation.snapshots.some((snapshot, index) => !(mode === 'delicate' ?
+            schematicCellSatisfied(snapshot, candidate.site.plan.cells[index]) :
+            schematicCellMatches(snapshot, candidate.site.plan.cells[index])))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }
-        outcome = Object.freeze({ status: 'completed', recovery: null,
+        outcome = Object.freeze({ status: 'completed', ...(includeModeMetadata ? { mode, origin: selectedOrigin(candidate) } : {}), recovery: null,
             completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)) });
         await clean();
         check();
@@ -339,7 +365,8 @@ export async function executeBalancedSchematic(bot, schematic, {
                         throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated during cleanup');
                     }
                     if (!setSchematicRecoveryEligible(handle, true)) throw new Error('World lifecycle events are not sufficiently observable for safe recovery');
-                    outcome = Object.freeze({ status: 'interrupted', recovery: handle,
+                    outcome = Object.freeze({ status: 'interrupted', ...(includeModeMetadata ? { mode,
+                        origin: selectedOrigin(candidate) } : {}), recovery: handle,
                         completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)) });
                     return outcome;
                 } catch (cleanupError) {
@@ -353,6 +380,41 @@ export async function executeBalancedSchematic(bot, schematic, {
     } finally {
         if (activeOperations.get(bot) === operation) activeOperations.delete(bot);
     }
+}
+
+/** Backward-compatible entry point for the existing balanced execution contract. */
+export function executeBalancedSchematic(bot, schematic, options = {}) {
+    return executeSchematicMode(bot, schematic, options, 'balanced');
+}
+
+/** Resolve placement mode before starting any world operation. */
+export function executeSchematic(bot, schematic, {
+    placementOptions = {}, config, ...executionOptions
+} = {}) {
+    const resolved = resolveSchematicPlacementOptions(placementOptions, config);
+    if (resolved.mode === 'raise') {
+        throw executionError('SCHEMATIC_RAISE_NOT_ENABLED',
+            'Raise placement planning is not enabled yet; no site was edited, dug, or supported');
+    }
+
+    const recoveryOptions = { ...(executionOptions.options ?? {}), placement: resolved };
+    if (resolved.mode === 'delicate') {
+        return executeSchematicMode(bot, schematic, {
+            ...executionOptions,
+            options: recoveryOptions,
+            clearSite: false,
+            digObstruction: null,
+            plan: planDelicateSchematicSite,
+        }, 'delicate', true);
+    }
+
+    return executeSchematicMode(bot, schematic, {
+        ...executionOptions,
+        options: recoveryOptions,
+        clearSite: resolved.allowsReviewedVegetationClearing,
+        planOptions: { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold,
+            strategy: resolved.strategy, step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth },
+    }, 'balanced', true);
 }
 
 /** Explicitly cancel an active or pending operation; cancellation is never resumable. */
