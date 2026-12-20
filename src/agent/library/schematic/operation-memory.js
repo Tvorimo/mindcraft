@@ -91,8 +91,6 @@ export function createSchematicOperationMemory({
         runtimeStates.set(journal, state);
     }
     const warned = new Set();
-    let loaded = false;
-    let loadedRecord = null;
 
     function report(kind) {
         const warning = WARNING_DETAILS[kind] ?? WARNING_DETAILS.unavailable;
@@ -212,8 +210,6 @@ export function createSchematicOperationMemory({
                 }
                 return false;
             }
-            loaded = true;
-            loadedRecord = record;
             return true;
         } finally {
             await handle?.close().catch(() => {});
@@ -225,17 +221,11 @@ export function createSchematicOperationMemory({
 
     async function remove(token) {
         const dirSnapshot = await safeDirectory(false);
-        if (!dirSnapshot) {
-            loaded = true;
-            loadedRecord = null;
-            return true;
-        }
+        if (!dirSnapshot) return true;
         await assertSameDirectory(dirSnapshot);
         const stat = await safeJournalStat();
         if (token !== state.currentIdentity) return false;
         if (stat) await filesystem.unlink(journal);
-        loaded = true;
-        loadedRecord = null;
         return true;
     }
 
@@ -251,21 +241,18 @@ export function createSchematicOperationMemory({
             return operationIdentity === state.currentIdentity;
         },
 
-        /** Read the local journal at most once per instance; no startup read is implicit. */
+        /** Read the latest local journal on each explicit request; no startup read is implicit. */
         read() {
             const token = identity();
             return serialize(async () => {
-                if (!loaded) {
-                    try {
-                        loadedRecord = await readRecord();
-                        if (!loadedRecord) report('absent');
-                    } catch (error) {
-                        loadedRecord = null;
-                        report(error.kind ?? (error.code === 'ENOENT' ? 'absent' : 'unavailable'));
-                    }
-                    loaded = true;
+                let record = null;
+                try {
+                    record = await readRecord();
+                    if (!record) report('absent');
+                } catch (error) {
+                    report(error.kind ?? (error.code === 'ENOENT' ? 'absent' : 'unavailable'));
                 }
-                return Object.freeze({ record: loadedRecord, identity: token });
+                return Object.freeze({ record, identity: token });
             });
         },
 

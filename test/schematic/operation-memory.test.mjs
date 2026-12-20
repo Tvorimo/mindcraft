@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,6 +43,55 @@ test('explicit restart read returns the compact record and never runs it', async
     ]);
     const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     assert.deepEqual((await restarted.read()).record, record);
+});
+
+test('independent instances reread the latest shared record without reviving a stale generation', async (t) => {
+    const root = await temporaryRoot(t);
+    const first = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const second = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const firstIdentity = first.beginOperation();
+    assert.equal(await first.update(firstIdentity, record), true);
+    assert.deepEqual((await first.read()).record, record);
+
+    const latestRecord = { ...record, name: 'new-operation' };
+    const latestIdentity = second.beginOperation();
+    assert.equal(await second.update(latestIdentity, latestRecord), true);
+    assert.equal(await first.update(firstIdentity, record), false);
+    assert.equal(await first.delete(firstIdentity), false);
+
+    const latest = await first.read();
+    assert.deepEqual(latest.record, latestRecord);
+    assert.equal(latest.identity, latestIdentity);
+    assert.equal(first.isCurrent(latest.identity), true);
+    assert.equal(await first.update(firstIdentity, record), false);
+    assert.equal(await first.delete(firstIdentity), false);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8')), latestRecord);
+});
+
+test('each explicit read validates externally replaced or removed journal data', async (t) => {
+    const root = await temporaryRoot(t);
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+    assert.equal(await memory.update(memory.beginOperation(), record), true);
+    assert.deepEqual((await memory.read()).record, record);
+
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.writeFile(journal, JSON.stringify({ ...record, name: 'external-operation' }));
+    assert.equal((await memory.read()).record.name, 'external-operation');
+    await fs.writeFile(journal, JSON.stringify({ ...record, schemaVersion: 2 }));
+    assert.equal((await memory.read()).record, null);
+    await fs.writeFile(journal, Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES + 1));
+    assert.equal((await memory.read()).record, null);
+    await fs.unlink(journal);
+    const outside = path.join(root, 'outside.json');
+    await fs.writeFile(outside, JSON.stringify(record));
+    await fs.symlink(outside, journal);
+    assert.equal((await memory.read()).record, null);
+    await fs.unlink(journal);
+    assert.equal((await memory.read()).record, null);
+    assert.deepEqual(sink.warnings.map(({ code }) => code), [
+        'SCHEMATIC_MEMORY_CORRUPT', 'SCHEMATIC_MEMORY_UNSAFE', 'SCHEMATIC_MEMORY_ABSENT',
+    ]);
 });
 
 test('unsupported schema and malformed content disable memory with one deterministic warning', async (t) => {
