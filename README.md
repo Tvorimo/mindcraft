@@ -293,6 +293,13 @@ not established. Treat these as historical results, not current acceptance.
 Offline tests do not establish live placement, physics, visual fidelity, support
 for every real release, or complete filesystem isolation.
 
+Current Milestone 5 offline acceptance evidence (2026-12-20):
+`npm run test:schematic` passed 204/204 and `npm run test:ownership` passed 2/2.
+Synthetic regressions cover relocation, delicate support preflight, latest journal
+refresh, and generation-bound stop invalidation. These offline results do not
+prove live Minecraft placement, physics, visual fidelity, or ownership; no live
+server validation was performed.
+
 None of the testing needs a model or an API key. There are two test suites, which say whether something is broken, and the challenges, which measure how well the bots get around, collect and fight.
 
 - `npm test` runs the unit tests in `tests/unit`. They cover logic that does not need a Minecraft world, like command parsing and how generated code is prepared for execution.
