@@ -2,7 +2,10 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
     planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
     schematicCellSatisfied } from './site-validation.js';
+import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
+import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
+    revalidateRaiseSchematicSite } from './raise-planner.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
@@ -166,12 +169,14 @@ async function executeSchematicMode(bot, schematic, {
             }
         } else {
             identity = captureSchematicAttemptIdentity(bot);
-            const selectedPlan = plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
+            const selectedPlan = mode === 'raise' ? planRaiseSchematicSite :
+                plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
             candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
             if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
-                (mode === 'delicate' && (candidate.dx !== 0 || candidate.dz !== 0))) {
+                ((mode === 'delicate' || mode === 'raise') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
+                (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
             }
             handle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity, options });
@@ -182,7 +187,8 @@ async function executeSchematicMode(bot, schematic, {
         const validationOptions = { Vec3Class, isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
         const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateBalancedSchematicSite;
-        const fresh = await revalidate(bot, candidate, validationOptions);
+        const fresh = mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, validationOptions) :
+            await revalidate(bot, candidate, validationOptions);
         check();
         let authorizedSnapshots = record.siteClearSnapshots;
         if (authorizedSnapshots && authorizedSnapshots.some((snapshot, index) => snapshot &&
@@ -193,6 +199,13 @@ async function executeSchematicMode(bot, schematic, {
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
+            if (mode === 'raise') {
+                if (!schematicCellMatches(existing, cell) && !schematicAirNames.has(existing.name)) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE',
+                        `Raise requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                continue;
+            }
             if (mode === 'delicate') {
                 if (!schematicCellSatisfied(existing, cell) &&
                     (schematicAirNames.has(cell.name) || !schematicAirNames.has(existing.name))) {
@@ -250,6 +263,26 @@ async function executeSchematicMode(bot, schematic, {
         } else {
             candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
         }
+        if (mode === 'raise') {
+            for (const cell of candidate.site.foundation) {
+                check();
+                await revalidateRaiseEdit(bot, candidate, { kind: 'foundation', cell, position: cell.position }, validationOptions);
+                check();
+                operation.uncertainEdit = true;
+                await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class,
+                    sourceIdentity, options: record.options, recovery: handle }));
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Raise foundation edit was interrupted or the world identity changed');
+                }
+                await settle({ bot, cell, position: cell.position, recovery: handle });
+                const placedBlock = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z));
+                const placedSnapshot = captureSchematicBlockState(bot, placedBlock, cell.position);
+                if (!schematicCellMatches(placedSnapshot, cell)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Dirt foundation was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                operation.uncertainEdit = false;
+            }
+        }
         record.candidate = candidate;
 
         // Stable x-fastest plan order already visits lower layers before upper layers.
@@ -257,9 +290,11 @@ async function executeSchematicMode(bot, schematic, {
             check();
             if (record.completed.has(cell.index)) continue;
 
-            const current = await revalidate(bot, candidate, validationOptions);
+            const current = mode === 'raise' ? null : await revalidate(bot, candidate, validationOptions);
+            const raiseTarget = mode === 'raise' ? await revalidateRaiseEdit(bot, candidate,
+                { kind: 'schematic', cell, position: cell.position }, validationOptions) : null;
             check();
-            for (let index = 0; index < candidate.site.plan.cells.length; index++) {
+            for (let index = 0; mode !== 'raise' && index < candidate.site.plan.cells.length; index++) {
                 const expected = candidate.site.plan.cells[index];
                 const observed = current.snapshots[index];
                 const authorizedSnapshot = authorizedSnapshots?.[index];
@@ -273,13 +308,18 @@ async function executeSchematicMode(bot, schematic, {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'The build volume changed; execution stopped without clearing uncertain content');
                 }
             }
+            if (mode === 'raise' && schematicCellMatches(raiseTarget, cell)) {
+                addCompletedSchematicWork(handle, cell.index);
+                continue;
+            }
             if (mode === 'delicate' ? schematicCellSatisfied(current.snapshots[cell.index], cell) :
+                mode === 'raise' ? false :
                 schematicCellMatches(current.snapshots[cell.index], cell)) {
                 addCompletedSchematicWork(handle, cell.index);
                 continue;
             }
 
-            let currentSnapshot = current.snapshots[cell.index];
+            let currentSnapshot = mode === 'raise' ? raiseTarget : current.snapshots[cell.index];
             if (!schematicAirNames.has(currentSnapshot.name) && !schematicCellMatches(currentSnapshot, cell)) {
                 const authorizedSnapshot = authorizedSnapshots?.[cell.index];
                 if (!authorizedSnapshot || !sameSnapshot(currentSnapshot, authorizedSnapshot) ||
@@ -337,9 +377,10 @@ async function executeSchematicMode(bot, schematic, {
             operation.uncertainEdit = false;
         }
 
-        const finalValidation = await revalidate(bot, candidate, validationOptions);
+        const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, candidate, validationOptions) :
+            await revalidate(bot, candidate, validationOptions);
         check();
-        if (finalValidation.snapshots.some((snapshot, index) => !(mode === 'delicate' ?
+        if (finalValidation.snapshots.some((snapshot, index) => !(mode === 'delicate' || mode === 'raise' ?
             schematicCellSatisfied(snapshot, candidate.site.plan.cells[index]) :
             schematicCellMatches(snapshot, candidate.site.plan.cells[index])))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
@@ -352,7 +393,7 @@ async function executeSchematicMode(bot, schematic, {
         return outcome;
     } catch (error) {
         primaryError = error;
-        const interrupted = error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !operation.cancelled &&
+        const interrupted = mode !== 'raise' && error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !operation.cancelled &&
             !record?.invalidated && !operation.uncertainEdit && isSchematicAttemptIdentityCurrent(bot, identity);
         if (interrupted) {
             let temporary = false;
@@ -392,11 +433,7 @@ export function executeSchematic(bot, schematic, {
     placementOptions = {}, config, ...executionOptions
 } = {}) {
     const resolved = resolveSchematicPlacementOptions(placementOptions, config);
-    if (resolved.mode === 'raise') {
-        throw executionError('SCHEMATIC_RAISE_NOT_ENABLED',
-            'Raise placement planning is not enabled yet; no site was edited, dug, or supported');
-    }
-
+    if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const recoveryOptions = { ...(executionOptions.options ?? {}), placement: resolved };
     if (resolved.mode === 'delicate') {
         return executeSchematicMode(bot, schematic, {
@@ -406,6 +443,17 @@ export function executeSchematic(bot, schematic, {
             digObstruction: null,
             plan: planDelicateSchematicSite,
         }, 'delicate', true);
+    }
+
+    if (resolved.mode === 'raise') {
+        return executeSchematicMode(bot, schematic, {
+            ...executionOptions,
+            options: recoveryOptions,
+            clearSite: false,
+            digObstruction: null,
+            plan: planRaiseSchematicSite,
+            planOptions: { ...executionOptions.planOptions },
+        }, 'raise', true);
     }
 
     return executeSchematicMode(bot, schematic, {

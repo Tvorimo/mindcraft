@@ -4,7 +4,16 @@ import { setImmediate as yieldToEvents } from 'node:timers/promises';
 const MAX_VOLUME = 1_000_000;
 const MAX_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
+const MAX_RAISE_ENTITIES = 4_096;
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
+const STABLE_RAISE_GROUND = new Set([
+    'stone', 'cobblestone', 'mossy_cobblestone', 'andesite', 'diorite', 'granite',
+    'deepslate', 'cobbled_deepslate', 'tuff', 'calcite', 'basalt', 'smooth_basalt',
+    'blackstone', 'netherrack', 'end_stone', 'bedrock', 'dirt', 'coarse_dirt',
+    'rooted_dirt', 'grass_block', 'podzol', 'mycelium', 'clay', 'mud', 'packed_mud',
+    'sandstone', 'red_sandstone', 'terracotta', 'obsidian', 'crying_obsidian',
+    'prismarine', 'dark_prismarine',
+]);
 const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
     'grass', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
     'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip',
@@ -145,6 +154,72 @@ export function captureSchematicBlockState(bot, block, position) {
     return Object.freeze({ position: frozenPosition(position, 'world block position'), name: block.name,
         stateId: block.stateId, properties: blockProperties(block, position), attached,
         diggable: block.diggable, boundingBox: block.boundingBox });
+}
+
+/** Use the active login codec entry, never Mineflayer's pre-login fallback height. */
+export function verifiedSchematicDimensionBounds(bot) {
+    const dimension = bot?.game?.dimension;
+    const codec = typeof dimension === 'string' ? bot?.registry?.dimensionsByName?.[dimension] : null;
+    const minY = codec?.minY;
+    const height = codec?.height;
+    if (!codec || codec.name !== dimension || !Number.isSafeInteger(minY) || !Number.isSafeInteger(height) || height <= 0 ||
+        !Number.isSafeInteger(minY + height) || bot.game.minY !== minY || bot.game.height !== height) {
+        throw siteError('SCHEMATIC_RAISE_NOT_ENABLED',
+            'Raise requires matching active dimension bounds from the verified login codec; no site was edited');
+    }
+    return Object.freeze({ minY, maxYExclusive: minY + height });
+}
+
+/** Ground support is intentionally an allowlist, not an inference from arbitrary collision shapes. */
+export function isStableRaiseGround(snapshot) {
+    return Boolean(snapshot && STABLE_RAISE_GROUND.has(snapshot.name) && snapshot.boundingBox === 'block' &&
+        snapshot.attached === '[null,null,null,null]' &&
+        !Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
+            value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase())));
+}
+
+export function sameSchematicBlockState(left, right) {
+    return Boolean(left && right && sameBlockState(left, right));
+}
+
+/** Reject uncertain entity snapshots as well as entities intersecting any planned edit box. */
+export function assertRaiseEntitiesClear(bot, columns, origin, size) {
+    const entities = bot?.entities;
+    if (!entities || typeof entities !== 'object' || Array.isArray(entities)) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Raise requires an inspectable active entity set');
+    }
+    const entries = Object.values(entities);
+    if (entries.length > MAX_RAISE_ENTITIES) {
+        throw siteError('SCHEMATIC_SITE_BUDGET', 'Raise entity inspection exceeded 4096 entities');
+    }
+    const columnByKey = new Map(columns.map((column) => [`${column.x},${column.z}`, column]));
+    const volume = { minX: origin.x, maxX: origin.x + size.x, minY: origin.y,
+        maxY: origin.y + size.y, minZ: origin.z, maxZ: origin.z + size.z };
+    for (const entity of entries) {
+        if (!entity || entity.isValid === false) continue;
+        const position = entity.position;
+        const width = entity.width;
+        const height = entity.height;
+        if (!position || ![position.x, position.y, position.z, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', 'Raise cannot prove clearance for an entity with unknown bounds');
+        }
+        const half = width / 2;
+        const box = { minX: position.x - half, maxX: position.x + half, minY: position.y,
+            maxY: position.y + height, minZ: position.z - half, maxZ: position.z + half };
+        const overlaps = (bounds) => box.minX < bounds.maxX && box.maxX > bounds.minX &&
+            box.minY < bounds.maxY && box.maxY > bounds.minY && box.minZ < bounds.maxZ && box.maxZ > bounds.minZ;
+        if (overlaps(volume)) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', 'Raise site intersects an active entity');
+        }
+        for (const column of columnByKey.values()) {
+            const bounds = { minX: column.x, maxX: column.x + 1, minZ: column.z, maxZ: column.z + 1,
+                minY: column.groundY + 1, maxY: origin.y };
+            if (bounds.minY < bounds.maxY && overlaps(bounds)) {
+                throw siteError('SCHEMATIC_SITE_UNSAFE', 'Raise foundation intersects an active entity');
+            }
+        }
+    }
+    return entries.length;
 }
 
 function sameProperties(left, right) {
