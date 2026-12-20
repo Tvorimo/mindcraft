@@ -204,7 +204,7 @@ function resolveTargetOrigin(bot, coordinates) {
 }
 
 async function prepareSchematicBuild(agent, pack, name, format, clearSite = false, {
-    placementOptions = {}, orientation: requestedOrientation, coordinates = [], remember = false,
+    placementOptions = {}, orientation: requestedOrientation, coordinates = [undefined, undefined, undefined], remember = false,
 } = {}) {
     const bot = agent.bot;
     const version = bot.version;

@@ -123,4 +123,14 @@ test('preview command returns inventory shortfall without touching world or inve
     assert.equal(inventoryCalls, 1);
     assert.equal(stone.name, 'stone');
     assert.deepEqual(cell('stone').properties, {});
+
+    for (const [x, expected] of [[NaN, /target coordinates must all be finite/],
+        [Infinity, /target coordinates must all be finite/], [Number.MAX_VALUE, /invalid origin\.x/]]) {
+        bot.entity.position.x = x;
+        const invalid = await executeCommand(agent, buildCommand('!previewSchematicMaterials', {
+            pack: 'test-pack', name: 'single-stone',
+        }));
+        assert.match(invalid, expected);
+        assert.equal(inventoryCalls, 1, 'invalid origin must be rejected before reading inventory');
+    }
 });
