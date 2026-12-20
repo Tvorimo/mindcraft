@@ -68,6 +68,101 @@ test('independent instances reread the latest shared record without reviving a s
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8')), latestRecord);
 });
 
+test('a generation replaced during a journal read cannot select another generation record', async (t) => {
+    const root = await temporaryRoot(t);
+    const writer = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.equal(await writer.update(writer.beginOperation(), record), true);
+    let started;
+    let resume;
+    const readStarted = new Promise((resolve) => { started = resolve; });
+    const gate = new Promise((resolve) => { resume = resolve; });
+    let delayed = true;
+    const filesystem = { ...fs, async lstat(target) {
+        if (delayed && target === root) {
+            delayed = false;
+            started();
+            await gate;
+        }
+        return fs.lstat(target);
+    } };
+    const reader = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const reading = reader.read();
+    await readStarted;
+    const latest = writer.beginOperation();
+    const publishing = writer.update(latest, { ...record, name: 'new-operation' });
+    resume();
+    assert.equal((await reading).record, null);
+    assert.equal(await publishing, true);
+    assert.equal((await reader.read()).record.name, 'new-operation');
+});
+
+test('a journal replaced between validation and removal is restored instead of deleted', async (t) => {
+    const root = await temporaryRoot(t);
+    let startMove;
+    let resumeMove;
+    const moveStarted = new Promise((resolve) => { startMove = resolve; });
+    const moveGate = new Promise((resolve) => { resumeMove = resolve; });
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    const filesystem = { ...fs, async rename(from, to) {
+        if (from === journal) {
+            startMove();
+            await moveGate;
+        }
+        return fs.rename(from, to);
+    } };
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, JSON.stringify(record));
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const selected = await memory.read();
+    const deletion = memory.delete(memory.beginOperation({ invalidate: selected.identity }));
+    await moveStarted;
+    const latest = { ...record, name: 'new-operation' };
+    const incoming = path.join(root, 'tmp', 'incoming.json');
+    await fs.writeFile(incoming, JSON.stringify(latest));
+    await fs.rename(incoming, journal);
+    resumeMove();
+    await deletion;
+    assert.deepEqual((await memory.read()).record, latest);
+});
+
+test('restoring a raced selection never overwrites a still newer published journal', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    let resumeMove;
+    let startMove;
+    const moveStarted = new Promise((resolve) => { startMove = resolve; });
+    const moveGate = new Promise((resolve) => { resumeMove = resolve; });
+    let resumeRestore;
+    let startRestore;
+    const restoreStarted = new Promise((resolve) => { startRestore = resolve; });
+    const restoreGate = new Promise((resolve) => { resumeRestore = resolve; });
+    const filesystem = { ...fs, async rename(from, to) {
+        if (from === journal) { startMove(); await moveGate; }
+        return fs.rename(from, to);
+    }, async link(from, to) {
+        startRestore();
+        await restoreGate;
+        return fs.link(from, to);
+    } };
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, JSON.stringify(record));
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const selected = await memory.read();
+    const deletion = memory.delete(memory.beginOperation({ invalidate: selected.identity }));
+    await moveStarted;
+    const incoming = path.join(root, 'tmp', 'incoming.json');
+    await fs.writeFile(incoming, JSON.stringify({ ...record, name: 'replacement-b' }));
+    await fs.rename(incoming, journal);
+    resumeMove();
+    await restoreStarted;
+    const latest = { ...record, name: 'replacement-c' };
+    await fs.writeFile(incoming, JSON.stringify(latest));
+    await fs.rename(incoming, journal);
+    resumeRestore();
+    assert.equal(await deletion, false);
+    assert.deepEqual((await memory.read()).record, latest);
+});
+
 test('each explicit read validates externally replaced or removed journal data', async (t) => {
     const root = await temporaryRoot(t);
     const sink = warningSink();

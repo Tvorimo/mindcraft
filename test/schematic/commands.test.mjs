@@ -3,12 +3,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { Vec3 } from 'vec3';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { cancelSchematicBuild, initializeSchematicMemorySelection } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 
 const concat = (...parts) => Buffer.concat(parts);
+const execFileAsync = promisify(execFile);
 const byte = (value) => Buffer.from([value & 0xff]);
 const short = (value) => { const out = Buffer.alloc(2); out.writeInt16BE(value); return out; };
 const int = (value) => { const out = Buffer.alloc(4); out.writeInt32BE(value); return out; };
@@ -182,6 +187,75 @@ test('explicit cancellation drops pending recovery instead of reviving it on a r
     });
 });
 
+test('fresh-agent startup snapshots persisted memory so explicit stop removes only that selection', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const record = { schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6',
+            format: 'sponge', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' };
+        await fs.mkdir(path.join(root, 'tmp'));
+        await fs.writeFile(path.join(root, 'tmp', 'last_schematic_op.json'), JSON.stringify(record));
+        const fixture = makeBot();
+        const agent = fakeAgent(fixture.bot, root);
+        agent.self_prompter = { isActive: () => false };
+        agent.clearBotLogs = () => {};
+        agent.actions.stop = async () => {};
+        agent.actions.cancelResume = () => {};
+
+        await initializeSchematicMemorySelection(agent, {});
+        assert.equal(fixture.placements, 0);
+        assert.equal(agent.consentPrompts, 0);
+        assert.match(await executeCommand(agent, buildCommand('!stop')), /Agent stopped/);
+        assert.equal((await agent.schematicOperationMemory.read()).record, null);
+        assert.equal(fixture.placements, 0);
+        assert.equal(agent.consentPrompts, 0);
+    });
+});
+
+test('stale fresh-agent stop and replacement cannot delete a newer published generation', async (t) => {
+    for (const reason of ['explicit-stop', 'replacement']) await t.test(reason, async (t) => {
+        await withCatalogue(t, async ({ root }) => {
+            const record = { schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6',
+                format: 'sponge', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' };
+            await fs.mkdir(path.join(root, 'tmp'));
+            await fs.writeFile(path.join(root, 'tmp', 'last_schematic_op.json'), JSON.stringify(record));
+            const agent = fakeAgent(makeBot().bot, root);
+            await initializeSchematicMemorySelection(agent, {});
+
+            const writer = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+            const latest = { ...record, name: 'new-operation' };
+            assert.equal(await writer.update(writer.beginOperation(), latest), true);
+            cancelSchematicBuild(agent, reason);
+            assert.deepEqual((await writer.read()).record, latest);
+        });
+    });
+});
+
+test('startup with continuation off does not inspect journal metadata', async () => {
+    let reads = 0;
+    await initializeSchematicMemorySelection({ schematicOperationMemory: { read() { reads++; } } },
+        { schematic_continuation_policy: 'off' });
+    assert.equal(reads, 0);
+});
+
+test('a stale startup snapshot cannot remove a journal published by another process', async (t) => {
+    for (const sameRecord of [false, true]) await t.test(sameRecord ? 'identical record' : 'different record', async (t) => {
+        await withCatalogue(t, async ({ root }) => {
+            const record = { schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6',
+                format: 'sponge', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' };
+            await fs.mkdir(path.join(root, 'tmp'));
+            await fs.writeFile(path.join(root, 'tmp', 'last_schematic_op.json'), JSON.stringify(record));
+            const agent = fakeAgent(makeBot().bot, root);
+            await initializeSchematicMemorySelection(agent, {});
+            const latest = sameRecord ? record : { ...record, name: 'other-process' };
+            const modulePath = fileURLToPath(new URL('../../src/agent/library/schematic/operation-memory.js', import.meta.url));
+            await execFileAsync(process.execPath, ['--input-type=module', '-e',
+                'const {createSchematicOperationMemory} = await import(process.argv[1]); const memory = createSchematicOperationMemory({rootDir: process.argv[2], warn: () => {}}); if (!await memory.update(memory.beginOperation(), JSON.parse(process.argv[3]))) process.exit(1);',
+                modulePath, root, JSON.stringify(latest)]);
+            cancelSchematicBuild(agent, 'explicit-stop');
+            assert.deepEqual((await agent.schematicOperationMemory.read()).record, latest);
+        });
+    });
+});
+
 test('build action exposes named placement metadata and remembers the validated selected minimum', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot();
@@ -221,6 +295,66 @@ test('explicit continue action uses remembered selection and asks once after rea
         assert.match(continued, /continuation completed for synthetic-pack\/test-hall@1\.21\.6/);
         assert.equal(agent.consentPrompts, 1);
         assert.equal(fixture.placements, 2);
+    });
+});
+
+test('stop during fresh continuation invalidates its selected generation without approving work', async (t) => {
+    for (const replace of [false, true]) await t.test(replace ? 'newer generation survives' : 'selected generation is removed', async (t) => {
+        await withCatalogue(t, async ({ root }) => {
+            const record = { schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6',
+                format: 'sponge', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' };
+            await fs.mkdir(path.join(root, 'tmp'));
+            await fs.writeFile(path.join(root, 'tmp', 'last_schematic_op.json'), JSON.stringify(record));
+            const fixture = makeBot();
+            const agent = fakeAgent(fixture.bot, root);
+            let selected;
+            const promptStarted = new Promise((resolve) => { selected = resolve; });
+            let answer;
+            agent.requestSchematicContinuationConsent = () => {
+                selected();
+                return new Promise((resolve) => { answer = resolve; });
+            };
+            const continuing = executeCommand(agent, buildCommand('!continueSchematic'));
+            await promptStarted;
+            const writer = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+            const latest = { ...record, name: 'new-operation' };
+            if (replace) assert.equal(await writer.update(writer.beginOperation(), latest), true);
+            cancelSchematicBuild(agent, 'explicit-stop');
+            answer(true);
+            await continuing;
+            assert.deepEqual((await writer.read()).record, replace ? latest : null);
+            assert.equal(fixture.placements, 0);
+        });
+    });
+});
+
+test('a stop while continuation selection is pending invalidates only the selected snapshot', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const record = { schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6',
+            format: 'sponge', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' };
+        await fs.mkdir(path.join(root, 'tmp'));
+        await fs.writeFile(path.join(root, 'tmp', 'last_schematic_op.json'), JSON.stringify(record));
+        const fixture = makeBot();
+        const agent = fakeAgent(fixture.bot, root);
+        const memory = agent.schematicOperationMemory;
+        let release;
+        let started;
+        const readStarted = new Promise((resolve) => { started = resolve; });
+        const gate = new Promise((resolve) => { release = resolve; });
+        agent.schematicOperationMemory = { ...memory, async read() {
+            const snapshot = await memory.read();
+            started();
+            await gate;
+            return snapshot;
+        } };
+        const continuing = executeCommand(agent, buildCommand('!continueSchematic'));
+        await readStarted;
+        cancelSchematicBuild(agent, 'explicit-stop');
+        release();
+        await continuing;
+        assert.equal((await memory.read()).record, null);
+        assert.equal(fixture.placements, 0);
+        assert.equal(agent.consentPrompts, 0);
     });
 });
 

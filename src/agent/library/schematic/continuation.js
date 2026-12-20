@@ -209,7 +209,7 @@ export function resolveSchematicContinuationPolicy({ explicitPolicy, config = se
  * and ask uses exactly one transient decision before executor-side fresh validation.
  */
 export async function continueRememberedSchematic({ bot, memory, explicitRequest = false, explicitPolicy, config = settings,
-    requestConfirmation, loadSchematic = loadRememberedSchematic, Vec3Class, placeCell,
+    requestConfirmation, onSelection = () => {}, loadSchematic = loadRememberedSchematic, Vec3Class, placeCell,
     validateContinuationSupport, ...executionOptions } = {}) {
     if (explicitRequest !== true) {
         throw continuationError('SCHEMATIC_CONTINUATION_REQUEST_REQUIRED', 'Continuation requires an explicit user-issued request');
@@ -228,9 +228,11 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
         throw continuationError('SCHEMATIC_CONTINUATION_CONFIRMATION_REQUIRED', 'Ask policy requires a transient yes/no callback');
     }
     const { record, identity } = await memory.read();
+    onSelection({ record, identity });
     if (!record) return Object.freeze({ status: 'unavailable', policy, reason: 'missing-or-invalid-journal' });
     const baseInterrupted = executionOptions.isInterrupted ?? (() => Boolean(bot?.interrupt_code));
     const isInterrupted = () => !memory.isCurrent(identity) || baseInterrupted();
+    if (isInterrupted()) throw continuationError('SCHEMATIC_CLEAR_CANCELLED', 'Continuation request was cancelled or replaced before analysis');
     const analysis = await analyzeSchematicContinuation({ bot, record, loadSchematic, Vec3Class,
         ...executionOptions, isInterrupted });
     if (policy === 'ask') {

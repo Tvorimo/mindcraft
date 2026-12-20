@@ -20,6 +20,8 @@ import { Vec3 } from 'vec3';
 
 const schematicBuilds = new WeakMap();
 const schematicMemoryIdentities = new WeakMap();
+const schematicStartupSelections = new WeakMap();
+const schematicContinuations = new WeakMap();
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
 
@@ -27,17 +29,37 @@ function operationMemory(agent) {
     return agent?.schematicOperationMemory ?? defaultOperationMemory;
 }
 
-export function cancelSchematicBuild(agent, reason = 'replacement') {
-    const pending = schematicBuilds.get(agent);
-    agent?.cancelSchematicClearPrompt?.(reason);
-    const cancelled = cancelSchematicExecution(agent?.bot, pending?.recovery ?? null, reason);
-    const memory = pending?.memory ?? operationMemory(agent);
-    const identity = pending?.memoryIdentity ?? schematicMemoryIdentities.get(agent);
+/** Snapshot only the current journal identity; startup never executes remembered work. */
+export async function initializeSchematicMemorySelection(agent, config = settings) {
+    if ((config.schematic_continuation_policy ?? config.continuationPolicy) === 'off') return;
+    const memory = operationMemory(agent);
+    const { record, identity } = await memory.read({ warnIfAbsent: false });
+    if (record && memory.isCurrent(identity)) schematicStartupSelections.set(agent, { memory, identity });
+}
+
+function invalidateSchematicMemory(memory, identity) {
     if (identity && memory.isCurrent(identity)) {
-        const invalidation = memory.beginOperation();
+        const invalidation = memory.beginOperation({ invalidate: identity });
         void memory.delete(invalidation);
     }
+}
+
+export function cancelSchematicBuild(agent, reason = 'replacement') {
+    const pending = schematicBuilds.get(agent);
+    const continuation = schematicContinuations.get(agent);
+    if (continuation) {
+        continuation.cancelled = true;
+        continuation.reason = reason;
+        schematicContinuations.delete(agent);
+    }
+    agent?.cancelSchematicClearPrompt?.(reason);
+    const cancelled = cancelSchematicExecution(agent?.bot, pending?.recovery ?? null, reason);
+    const startup = reason === 'explicit-stop' ? schematicStartupSelections.get(agent) : null;
+    const memory = pending?.memory ?? continuation?.memory ?? startup?.memory ?? operationMemory(agent);
+    const identity = pending?.memoryIdentity ?? continuation?.identity ?? schematicMemoryIdentities.get(agent) ?? startup?.identity;
+    invalidateSchematicMemory(memory, identity);
     if (schematicMemoryIdentities.get(agent) === identity) schematicMemoryIdentities.delete(agent);
+    if (reason === 'explicit-stop') schematicStartupSelections.delete(agent);
     schematicBuilds.delete(agent);
     return cancelled;
 }
@@ -896,6 +918,7 @@ export const actionsList = [
         },
         perform: runAsAction(async (agent, continuationPolicy) => {
             const report = (message) => { skills.log(agent.bot, message); return message; };
+            let selection;
             try {
                 const source = agent._schematicCommandSource;
                 if (typeof source !== 'string' || source.length === 0 || source === 'system' || source === agent.name || serverProxy.isOtherAgent(source)) {
@@ -903,13 +926,28 @@ export const actionsList = [
                 }
                 const memory = operationMemory(agent);
                 const policy = resolveSchematicContinuationPolicy({ explicitPolicy: continuationPolicy, config: settings });
-                const selected = policy === 'off' || policy === 'deny' ? { record: null } : await memory.read();
+                selection = { memory, identity: null, cancelled: false, reason: null };
+                let selected = { record: null };
+                if (policy !== 'off' && policy !== 'deny') schematicContinuations.set(agent, selection);
                 const result = await continueRememberedSchematic({
                     bot: agent.bot,
                     memory,
                     explicitRequest: true,
                     explicitPolicy: continuationPolicy,
                     config: settings,
+                    onSelection: (snapshot) => {
+                        selected = snapshot;
+                        if (!snapshot.record) return;
+                        selection.identity = snapshot.identity;
+                        if (selection.cancelled) {
+                            if (selection.reason === 'explicit-stop' || selection.reason === 'replacement') {
+                                invalidateSchematicMemory(memory, snapshot.identity);
+                            }
+                        } else if (memory.isCurrent(snapshot.identity)) {
+                            schematicMemoryIdentities.set(agent, snapshot.identity);
+                        }
+                    },
+                    isInterrupted: () => selection.cancelled || Boolean(agent.bot?.interrupt_code),
                     requestConfirmation: ({ record, firstMissingIndex, cellCount }) =>
                         agent.requestSchematicContinuationConsent({
                             source: agent._schematicCommandSource,
@@ -936,6 +974,8 @@ export const actionsList = [
                 const message = `Schematic continuation failed: ${error.message}`;
                 skills.log(agent.bot, message);
                 return message;
+            } finally {
+                if (schematicContinuations.get(agent) === selection) schematicContinuations.delete(agent);
             }
         }, false, -1, { returnOnInterrupt: true })
     },

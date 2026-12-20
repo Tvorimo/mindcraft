@@ -46,6 +46,14 @@ function boundedLabel(value, maxLength) {
         && ![...value].some((character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127);
 }
 
+function journalVersion(stat) {
+    return Object.freeze({ dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+}
+
+function sameJournalVersion(left, right) {
+    return left && right && Object.keys(left).every((key) => left[key] === right[key]);
+}
+
 /** Return a frozen copy of the deliberately small persisted operation contract. */
 export function validateSchematicOperationRecord(value) {
     const descriptors = ownPlainData(value, RECORD_KEYS);
@@ -87,7 +95,7 @@ export function createSchematicOperationMemory({
     const journal = path.join(directory, 'last_schematic_op.json');
     let state = runtimeStates.get(journal);
     if (!state) {
-        state = { generation: 0, currentIdentity: null, queue: Promise.resolve() };
+        state = { generation: 0, currentIdentity: null, queue: Promise.resolve(), versions: new WeakMap() };
         runtimeStates.set(journal, state);
     }
     const warned = new Set();
@@ -169,11 +177,11 @@ export function createSchematicOperationMemory({
             if (length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
             await assertSameDirectory(dirSnapshot);
             const after = await safeJournalStat();
-            if (!after || after.dev !== opened.dev || after.ino !== opened.ino) throw memoryError('unsafe');
+            if (!after || !sameJournalVersion(journalVersion(opened), journalVersion(after))) throw memoryError('unsafe');
             let parsed;
             try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))); }
             catch { throw memoryError('corrupt'); }
-            return validateSchematicOperationRecord(parsed);
+            return { record: validateSchematicOperationRecord(parsed), version: journalVersion(after) };
         } finally {
             await handle?.close();
         }
@@ -203,13 +211,15 @@ export function createSchematicOperationMemory({
             await assertReplaceableJournal();
             if (token !== state.currentIdentity) return false;
             await filesystem.rename(temporary, journal);
+            const published = await safeJournalStat();
             if (token !== state.currentIdentity) {
-                const published = await safeJournalStat();
                 if (published?.dev === temporaryStat.dev && published.ino === temporaryStat.ino) {
-                    await filesystem.unlink(journal);
+                    await removeJournalVersion(dirSnapshot, published, () => true);
                 }
                 return false;
             }
+            if (!published || published.dev !== temporaryStat.dev || published.ino !== temporaryStat.ino) return false;
+            state.versions.set(token, journalVersion(published));
             return true;
         } finally {
             await handle?.close().catch(() => {});
@@ -219,20 +229,59 @@ export function createSchematicOperationMemory({
         }
     }
 
+    async function removeJournalVersion(dirSnapshot, stat, isCurrent) {
+        // Pin the selected inode before moving the pathname. A competing publisher can
+        // replace that pathname at any await, including immediately before the rename.
+        const handle = await filesystem.open(journal, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        const temporary = path.join(directory, `.last_schematic_op.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
+        let moved = false;
+        try {
+            const opened = await handle.stat();
+            if (!opened.isFile() || !sameJournalVersion(journalVersion(stat), journalVersion(opened)) ||
+                !isCurrent()) return false;
+            await assertSameDirectory(dirSnapshot);
+            try { await filesystem.rename(journal, temporary); }
+            catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+            moved = true;
+            const candidate = await filesystem.lstat(temporary);
+            if (!isCurrent() || !candidate.isFile() || candidate.isSymbolicLink() ||
+                candidate.dev !== opened.dev || candidate.ino !== opened.ino ||
+                candidate.size !== opened.size || candidate.mtimeMs !== opened.mtimeMs) {
+                // Restore without overwriting a journal another publisher has already installed.
+                try { await filesystem.link(temporary, journal); }
+                catch (error) { if (error.code !== 'EEXIST') throw error; }
+                await filesystem.unlink(temporary);
+                moved = false;
+                return false;
+            }
+            await filesystem.unlink(temporary);
+            moved = false;
+            return true;
+        } finally {
+            await handle.close();
+            // On an unexpected restore failure retain the moved file rather than delete it.
+            if (moved) report('write');
+        }
+    }
+
     async function remove(token) {
         const dirSnapshot = await safeDirectory(false);
         if (!dirSnapshot) return true;
         await assertSameDirectory(dirSnapshot);
         const stat = await safeJournalStat();
         if (token !== state.currentIdentity) return false;
-        if (stat) await filesystem.unlink(journal);
-        return true;
+        const expected = state.versions.get(token);
+        if (expected === null || (expected && stat && !sameJournalVersion(expected, journalVersion(stat)))) return false;
+        if (!stat) return true;
+        return removeJournalVersion(dirSnapshot, stat, () => token === state.currentIdentity);
     }
 
     return Object.freeze({
-        /** Claim the current process-local generation before work can publish memory. */
-        beginOperation() {
+        /** Claim a generation; invalidation retains the selected journal version. */
+        beginOperation({ invalidate } = {}) {
+            const expected = invalidate ? (state.versions.get(invalidate) ?? null) : undefined;
             state.currentIdentity = Object.freeze({ generation: ++state.generation });
+            if (invalidate) state.versions.set(state.currentIdentity, expected);
             return state.currentIdentity;
         },
 
@@ -241,18 +290,27 @@ export function createSchematicOperationMemory({
             return operationIdentity === state.currentIdentity;
         },
 
-        /** Read the latest local journal on each explicit request; no startup read is implicit. */
-        read() {
+        /** Read the latest local journal; callers may suppress the absent warning during startup. */
+        read({ warnIfAbsent = true } = {}) {
             const token = identity();
             return serialize(async () => {
                 let record = null;
+                let selectedIdentity = token;
                 try {
-                    record = await readRecord();
-                    if (!record) report('absent');
+                    const selected = token === state.currentIdentity ? await readRecord() : null;
+                    if (token !== state.currentIdentity) record = null;
+                    else if (selected) {
+                        const previous = state.versions.get(token);
+                        if (previous && !sameJournalVersion(previous, selected.version)) {
+                            selectedIdentity = state.currentIdentity = Object.freeze({ generation: ++state.generation });
+                        }
+                        state.versions.set(selectedIdentity, selected.version);
+                        record = selected.record;
+                    } else if (!record && warnIfAbsent) report('absent');
                 } catch (error) {
                     report(error.kind ?? (error.code === 'ENOENT' ? 'absent' : 'unavailable'));
                 }
-                return Object.freeze({ record, identity: token });
+                return Object.freeze({ record, identity: selectedIdentity });
             });
         },
 

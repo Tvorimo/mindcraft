@@ -8,7 +8,7 @@ import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
-import { cancelSchematicBuild } from './commands/actions.js';
+import { cancelSchematicBuild, initializeSchematicMemorySelection } from './commands/actions.js';
 import { parseSchematicRequest } from './commands/schematic-request.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
@@ -43,6 +43,8 @@ export class Agent {
         // timers the agent set for itself with !setTimer: {seconds, message, at, handle}. Saved with the memory
         this.timers = [];
         this._disconnectHandled = false;
+
+        await initializeSchematicMemorySelection(this);
 
         // Initialize components
         this.actions = new ActionManager(this);
