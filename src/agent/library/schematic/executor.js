@@ -1,7 +1,7 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
     planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
-    schematicCellSatisfied, selectedSchematicPosition } from './site-validation.js';
+    schematicCellSatisfied, selectedSchematicPosition, validateDelicatePlacementSupport } from './site-validation.js';
 import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
 import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
@@ -310,6 +310,10 @@ async function executeSchematicMode(bot, schematic, {
         } else {
             candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
         }
+        if (mode === 'delicate') {
+            await validateDelicatePlacementSupport(bot, candidate, fresh.snapshots, validationOptions);
+            check();
+        }
         if (onSiteSelected && !recovery && !continuationCandidate) {
             check();
             await onSiteSelected(Object.freeze({ candidate, mode, origin: selectedOrigin(candidate), options: record.options }));
@@ -414,6 +418,10 @@ async function executeSchematicMode(bot, schematic, {
                 snapshots: current.snapshots, identity, phase: 'before-place' }) !== true) {
                 throw executionError('SCHEMATIC_SITE_CHANGED',
                     `Continuation support changed before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+            if (mode === 'delicate') {
+                await validateDelicatePlacementSupport(bot, candidate, current.snapshots, { ...validationOptions, cellIndex: cell.index });
+                check();
             }
 
             operation.uncertainEdit = true;

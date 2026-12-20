@@ -9,7 +9,7 @@ class Vec3 {
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'stone', 'chest', 'unknown'].map((name, stateId) =>
-    [name, { name, stateId }]));
+    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block' }]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
@@ -256,6 +256,7 @@ test('interrupted cleanup failure invalidates recovery and reports the actual er
 
 test('delicate interruption cleans before recovery and resumes only the same fixed origin', async () => {
     const f = fixture(2);
+    f.world.set('0,63,0', block('stone'));
     let cleanupComplete = false;
     f.common.cleanup = async ({ reason }) => {
         await Promise.resolve();
@@ -289,6 +290,7 @@ test('delicate interruption cleans before recovery and resumes only the same fix
 
 test('delicate cleanup failure invalidates recovery without leaving an active operation', async () => {
     const f = fixture(1);
+    f.world.set('0,63,0', block('stone'));
     const cleanupFailure = new Error('delicate cleanup failed');
     let handle;
     f.common.placeCell = async ({ bot, cell }) => {
@@ -306,6 +308,7 @@ test('delicate cleanup failure invalidates recovery without leaving an active op
         { code: 'SCHEMATIC_RECOVERY_INVALID' });
 
     const replacement = fixture(1);
+    replacement.world.set('0,63,0', block('stone'));
     const result = await executeSchematic(replacement.bot, replacement.schematic, { ...replacement.common, config: {} });
     assert.equal(result.status, 'completed');
 });

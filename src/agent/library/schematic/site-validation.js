@@ -6,6 +6,9 @@ const MAX_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
 const MAX_RAISE_ENTITIES = 4_096;
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
+const PLACEMENT_SUPPORT_OFFSETS = Object.freeze([
+    [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
+]);
 const STABLE_RAISE_GROUND = new Set([
     'stone', 'cobblestone', 'mossy_cobblestone', 'andesite', 'diorite', 'granite',
     'deepslate', 'cobbled_deepslate', 'tuff', 'calcite', 'basalt', 'smooth_basalt',
@@ -390,6 +393,78 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
     }
     check();
     return Object.freeze({ dx: 0, dz: 0, reads, snapshots: Object.freeze(current) });
+}
+
+/** Prove ordered placement support without editing; a single-cell check uses only current world states. */
+export async function validateDelicatePlacementSupport(bot, candidate, snapshots, {
+    Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
+    yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, cellIndex = null,
+} = {}) {
+    const site = candidate?.site;
+    const plan = site?.plan;
+    if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function' || !plan ||
+        !Array.isArray(snapshots) || snapshots.length !== plan.cells.length || !site.attemptIdentity ||
+        (cellIndex !== null && (!Number.isSafeInteger(cellIndex) || cellIndex < 0 || cellIndex >= plan.cells.length))) {
+        throw new TypeError('complete delicate site and vector implementation required for support validation');
+    }
+    if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
+        throw new RangeError('support validation budgets may only be reduced from the runtime maximums');
+    }
+    if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    const started = checkClock(now);
+    let reads = 0;
+    const simulated = new Map();
+    const outside = new Map();
+    const key = (position) => `${position.x},${position.y},${position.z}`;
+    const check = () => {
+        assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
+        if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation timed out');
+    };
+    const neighborAt = (position) => {
+        const x = position.x - plan.origin.x, y = position.y - plan.origin.y, z = position.z - plan.origin.z;
+        if (x >= 0 && x < plan.size.x && y >= 0 && y < plan.size.y && z >= 0 && z < plan.size.z) {
+            return simulated.get(key(position)) ?? snapshots[(y * plan.size.z + z) * plan.size.x + x];
+        }
+        const positionKey = key(position);
+        if (!outside.has(positionKey)) {
+            check();
+            if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded the world-read budget');
+            reads++;
+            let block;
+            try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+            catch { block = null; }
+            check();
+            outside.set(positionKey, captureSchematicBlockState(bot, block, position));
+        }
+        return outside.get(positionKey);
+    };
+    const first = cellIndex ?? 0;
+    const end = cellIndex === null ? plan.cells.length : cellIndex + 1;
+    for (let index = first; index < end; index++) {
+        check();
+        const cell = plan.cells[index];
+        if (!schematicCellSatisfied(snapshots[index], cell)) {
+            const definition = bot.registry?.blocksByStateId?.[cell.stateId];
+            if (!definition || definition !== bot.registry?.blocksByName?.[cell.name] || definition.name !== cell.name) {
+                throw siteError('SCHEMATIC_SITE_UNSAFE', `Active registry does not support ${cell.name} for delicate placement`);
+            }
+            const supported = PLACEMENT_SUPPORT_OFFSETS.some(([dx, dy, dz]) => {
+                const neighbor = neighborAt({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz });
+                return neighbor.boundingBox === 'block' && !AIR_NAMES.has(neighbor.name);
+            });
+            if (!supported) {
+                throw siteError(cellIndex === null ? 'SCHEMATIC_SITE_UNSAFE' : 'SCHEMATIC_SITE_CHANGED',
+                    `Delicate placement cannot verify solid adjacent support at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            }
+            if (cellIndex === null) simulated.set(key(cell.position), { name: cell.name, boundingBox: definition.boundingBox });
+        }
+        if ((index - first + 1) % 128 === 0 && index + 1 < end) {
+            await yieldControl();
+            check();
+        }
+    }
+    check();
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */

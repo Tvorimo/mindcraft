@@ -9,7 +9,7 @@ class Vec3 {
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'cave_air', 'stone', 'short_grass', 'dirt', 'chest'].map((name, stateId) =>
-    [name, { name, stateId }]));
+    [name, { name, stateId, boundingBox: ['air', 'cave_air'].includes(name) ? 'empty' : 'block' }]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
@@ -60,6 +60,7 @@ function fixture(cells, initial = 'air') {
 
 test('default delicate execution stays at the fixed origin and preserves full-grid air', async () => {
     const f = fixture(['stone', 'air', 'stone']);
+    f.world.set('0,63,0', block('stone'));
     f.world.set('1,64,0', block('cave_air'));
     f.world.set('2,64,0', block('stone'));
 
@@ -70,7 +71,7 @@ test('default delicate execution stays at the fixed origin and preserves full-gr
     assert.deepEqual(result.origin, { x: 0, y: 64, z: 0 });
     assert.deepEqual(f.placed, [0]);
     assert.deepEqual(f.digs, []);
-    assert.ok(f.reads.every((coordinate) => ['0,64,0', '1,64,0', '2,64,0'].includes(coordinate)));
+    assert.ok(f.reads.every((coordinate) => ['-1,64,0', '0,63,0', '0,64,0', '1,64,0', '2,64,0'].includes(coordinate)));
 });
 
 test('delicate rejects occupied mismatch at the requested site despite legacy clear intent', async () => {
@@ -93,6 +94,93 @@ test('delicate rejects occupied cells where the full schematic grid expects air'
 
     await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {} }),
         { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate refuses a later unsupported target before placing an earlier supported target', async () => {
+    const f = fixture(['stone', 'air', 'stone']);
+    f.world.set('0,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        ...f.common, config: {},
+        placeCell: ({ cell }) => {
+            const supported = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]]
+                .some(([dx, dy, dz]) => f.bot.blockAt({ x: cell.position.x + dx, y: cell.position.y + dy,
+                    z: cell.position.z + dz })?.boundingBox === 'block');
+            if (!supported) throw new Error('no solid adjacent support');
+            f.placed.push(cell.index);
+            f.world.set(key(cell.position), block(cell.name));
+        },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+    assert.equal(f.world.has('0,64,0'), false);
+});
+
+test('delicate preflight accepts support from an earlier planned full block', async () => {
+    const f = fixture(['stone', 'stone', 'stone']);
+    f.world.set('0,63,0', block('stone'));
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {} });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(f.placed, [0, 1, 2]);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate cannot use a later planned block as support for the first placement', async () => {
+    const f = fixture(['stone', 'stone']);
+    f.world.set('1,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {} }),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate can use an exact existing later cell as support without replacing it', async () => {
+    const f = fixture(['stone', 'stone']);
+    f.world.set('1,64,0', block('stone'));
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {} });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(f.placed, [0]);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate does not simulate a non-full planned block as solid support', async () => {
+    const f = fixture(['short_grass', 'stone']);
+    const partial = { ...definitions.short_grass, boundingBox: 'empty' };
+    f.bot.registry = { blocksByName: { ...registry.blocksByName, short_grass: partial },
+        blocksByStateId: { ...registry.blocksByStateId, [partial.stateId]: partial } };
+    f.world.set('0,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {} }),
+        { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate freshly checks external support immediately before placement', async () => {
+    const f = fixture(['stone']);
+    f.world.set('0,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        onSiteSelected: () => { f.world.delete('0,63,0'); } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate stops before a later edit if its external support disappears', async () => {
+    const f = fixture(['stone', 'air', 'stone']);
+    f.world.set('0,63,0', block('stone'));
+    f.world.set('2,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        settle: ({ cell }) => { if (cell.index === 0) f.world.delete('2,63,0'); } }),
+    { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(f.placed, [0]);
+    assert.deepEqual(f.digs, []);
+});
+
+test('delicate support preflight fails closed when its read budget is exhausted', async () => {
+    const f = fixture(['stone']);
+    f.world.set('0,63,0', block('stone'));
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {}, maxWorldReads: 1 }),
+        { code: 'SCHEMATIC_SITE_BUDGET' });
     assert.deepEqual(f.placed, []);
     assert.deepEqual(f.digs, []);
 });
