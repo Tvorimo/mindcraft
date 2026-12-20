@@ -76,8 +76,10 @@ accepts the isolated typed tree returned by `parseBoundedNbt`, then validates
 the selected structure before returning normalized dimensions, palette states,
 voxel indices, and structured warnings. Caller-created decoded objects do not
 inherit the parser's provenance. Sponge validation requires v2 and a positive
-`DataVersion`; compiler-only `Offset`, `BlockEntities`, and `Entities` checks
-are disabled by default and enabled only with `compilerShape: true`.
+`DataVersion`. A present `Offset` must be an intArray of three signed integers;
+the optional `Metadata.MindcraftAnchor` must be an intArray `[x, y, z]` within
+the declared grid. Compiler-shape checks for `Offset`, `BlockEntities`, and
+`Entities` remain opt-in with `compilerShape: true`.
 
 Both readers require an exact numeric Java release and a matching active
 registry with an explicit positive `DataVersion`; a format revision or release
@@ -90,6 +92,16 @@ legacy mapping table and consults only own entries, first exact `ID:metadata`,
 then own `ID:0`. The latter is reported as semantically uncertain; missing or
 inherited mappings reject the file. These checks and synthetic tests do not
 claim coverage for a real Java release registry or visual/live placement.
+
+Sponge placement composes its format Offset and optional authored anchor once.
+With an anchor, the declared-grid-local pivot is placed at the requested target:
+`world = target + T(cell + Offset) - T(anchor + Offset)`. Without custom anchor
+metadata, the declared grid minimum remains at the target and Offset cancels as
+the implicit grid-origin pivot: `world = target + T(cell + Offset) - T(Offset)`.
+Third-party `.schem` files without `Metadata.MindcraftAnchor` use this no-anchor
+path; the loader remains strict to the selected Sponge v2 format and never
+retries another format. These placement transforms do not add command-level
+rotation or reflection options.
 
 ## Runtime release and registry
 

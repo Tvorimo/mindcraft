@@ -43,9 +43,12 @@ function canonicalState(registry, state) {
 function validatedToSchematic(validated, registry, origin) {
     const [x, y, z] = validated.dims;
     const states = validated.states.map((state) => canonicalState(registry, state));
+    const toVector = (value) => value && ({ x: value[0], y: value[1], z: value[2] });
     return transformSchematic({
         version: validated.version,
         size: { x, y, z },
+        offset: toVector(validated.offset ?? [0, 0, 0]),
+        ...(validated.anchor ? { anchor: toVector(validated.anchor) } : {}),
         cells: validated.indices.map((stateIndex) => states[stateIndex]),
     }, { operations: [], origin, registry });
 }

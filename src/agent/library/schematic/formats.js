@@ -56,6 +56,18 @@ function readOptionalDataVersion(root, format) {
     return value.value;
 }
 
+function integerVectorTag(compound, key, format) {
+    const field = ownData(compound, key);
+    if (!field.present) return { present: false, value: [0, 0, 0] };
+    const tag = tagValue(compound, key, 'intArray');
+    const values = tag.present ? copyDenseArray(tag.value) : null;
+    if (!values || values.length !== 3 || values.some((value) => !Number.isInteger(value)
+        || value < -0x80000000 || value > 0x7fffffff)) {
+        throw new Error(`Invalid ${format} schematic: ${key} must be an intArray of three signed integers`);
+    }
+    return { present: true, value: values };
+}
+
 /** Validate the selected Sponge v2 structure; compiler-only fields are opt-in. */
 export function validateSpongeStructure(parsed, { compilerShape = false } = {}) {
     if (typeof compilerShape !== 'boolean') throw new TypeError('compilerShape must be a boolean');
@@ -76,6 +88,29 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
     const volume = dims.reduce((product, size) => product * size, 1);
     if (!Number.isSafeInteger(volume)) fail('invalid volume');
 
+    let offset;
+    try { offset = integerVectorTag(root, 'Offset', 'Sponge v2'); }
+    catch (error) { fail(error.message.replace(/^Invalid Sponge v2 schematic: /, '')); }
+
+    let anchor = null;
+    const metadataField = ownData(root, 'Metadata');
+    if (metadataField.present) {
+        const metadata = tagValue(root, 'Metadata', 'compound');
+        if (!metadata.present || !metadata.value || typeof metadata.value !== 'object' || Array.isArray(metadata.value)) {
+            fail('Metadata must be a compound');
+        }
+        const anchorField = ownData(metadata.value, 'MindcraftAnchor');
+        if (anchorField.present) {
+            let parsedAnchor;
+            try { parsedAnchor = integerVectorTag(metadata.value, 'MindcraftAnchor', 'Sponge v2'); }
+            catch (error) { fail(`Metadata.MindcraftAnchor ${error.message.replace(/^Invalid Sponge v2 schematic: MindcraftAnchor /, '')}`); }
+            anchor = parsedAnchor.value;
+            if (anchor.some((value, axis) => value < 0 || value >= dims[axis])) {
+                fail('Metadata.MindcraftAnchor must be within the declared grid');
+            }
+        }
+    }
+
     const paletteTag = ownData(root, 'Palette');
     const paletteValue = tagValue(root, 'Palette', 'compound');
     if (!paletteTag.present || !paletteValue.present || !paletteValue.value
@@ -94,10 +129,7 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
     }
 
     if (compilerShape) {
-        const offsets = tagValue(root, 'Offset', 'intArray');
-        const values = offsets.present ? copyDenseArray(offsets.value) : null;
-        if (!values || values.length !== 3 || values.some((value) => !Number.isInteger(value)
-            || value < -0x80000000 || value > 0x7fffffff) || values.some((value) => value !== 0)) {
+        if (!offset.present) {
             fail('invalid compiler Offset');
         }
         for (const key of ['BlockEntities', 'Entities']) {
@@ -136,7 +168,8 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
     }
     if (indices.length !== volume) fail('voxel count does not match dimensions');
     return Object.freeze({ format: 'sponge', version: 2, dataVersion: dataVersion.value,
-        dims: Object.freeze(dims), states: Object.freeze(states), indices: Object.freeze(indices) });
+        dims: Object.freeze(dims), offset: Object.freeze(offset.value), offsetPresent: offset.present,
+        anchor: anchor === null ? null : Object.freeze(anchor), states: Object.freeze(states), indices: Object.freeze(indices) });
 }
 
 /** Validate the selected classic MCEdit/legacy structure without format detection. */

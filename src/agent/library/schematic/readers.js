@@ -171,6 +171,8 @@ function validateSponge(parsed, active, options) {
         parseStateName(raw, 'Sponge'), 'Sponge'));
     return Object.freeze({ format: 'sponge', version: options.release, dataVersion: structure.dataVersion,
         dims: structure.dims, states: Object.freeze(states), indices: structure.indices,
+        ...(structure.offsetPresent ? { offset: structure.offset } : {}),
+        ...(structure.anchor === null ? {} : { anchor: structure.anchor }),
         warnings: Object.freeze([]) });
 }
 

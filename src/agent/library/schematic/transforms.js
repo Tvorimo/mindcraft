@@ -205,6 +205,37 @@ function assertAdapter(adapter, version) {
     }
 }
 
+function transformVector(vector, operations) {
+    let { x, y, z } = vector;
+    for (const operation of operations) {
+        if (operation === 'rotate90') [x, z] = [-z, x];
+        else if (operation === 'rotate180') [x, z] = [-x, -z];
+        else if (operation === 'rotate270') [x, z] = [z, -x];
+        else if (operation === 'reflectX') x = -x;
+        else z = -z;
+    }
+    return { x, y, z };
+}
+
+function transformCoordinate(point, size, operations) {
+    let { x, y, z } = point;
+    let currentSize = { ...size };
+    for (const operation of operations) {
+        if (operation === 'rotate90') {
+            [x, z] = [currentSize.z - 1 - z, x];
+            currentSize = { x: currentSize.z, y: currentSize.y, z: currentSize.x };
+        } else if (operation === 'rotate180') {
+            x = currentSize.x - 1 - x;
+            z = currentSize.z - 1 - z;
+        } else if (operation === 'rotate270') {
+            [x, z] = [z, currentSize.x - 1 - x];
+            currentSize = { x: currentSize.z, y: currentSize.y, z: currentSize.x };
+        } else if (operation === 'reflectX') x = currentSize.x - 1 - x;
+        else z = currentSize.z - 1 - z;
+    }
+    return { x, y, z };
+}
+
 /** Transform one canonical state using explicit quarter-turn/reflection operations. */
 export function transformBlockState(state, { operations, version, registry } = {}) {
     const normalized = validateOperations(operations);
@@ -227,7 +258,32 @@ export function transformSchematic(schematic, { operations, origin, registry } =
     const version = requireExactJavaRelease(schematic.version);
     assertAdapter(registry, version);
     const sourceSize = exactVector(schematic.size, 'size', true);
-    const destinationOrigin = exactVector(origin ?? schematic.origin ?? { x: 0, y: 0, z: 0 }, 'origin');
+    const target = exactVector(origin ?? schematic.origin ?? { x: 0, y: 0, z: 0 }, 'origin');
+    const offset = exactVector(schematic.offset ?? { x: 0, y: 0, z: 0 }, 'offset');
+    const hasAnchor = schematic.anchor !== undefined && schematic.anchor !== null;
+    // Without a custom pivot, origin remains the transformed grid minimum. The
+    // implicit grid-origin terms T(cell + Offset) - T(Offset) cancel Offset.
+    let destinationOrigin = target;
+    if (hasAnchor) {
+        const anchor = exactVector(schematic.anchor, 'anchor');
+        if (anchor.x < 0 || anchor.x >= sourceSize.x || anchor.y < 0 || anchor.y >= sourceSize.y
+            || anchor.z < 0 || anchor.z >= sourceSize.z) {
+            throw new RangeError('anchor must be within the declared schematic grid');
+        }
+        // Sponge Offset is present in both terms: T(cell + Offset) - T(anchor + Offset).
+        // For this affine transform its translation cancels, leaving the transformed
+        // anchor relative to grid zero while keeping the returned plan minimum-corner based.
+        const shiftedAnchor = transformVector({ x: anchor.x + offset.x,
+            y: anchor.y + offset.y, z: anchor.z + offset.z }, normalized);
+        const shiftedOffset = transformVector(offset, normalized);
+        const pivot = { x: shiftedAnchor.x - shiftedOffset.x,
+            y: shiftedAnchor.y - shiftedOffset.y, z: shiftedAnchor.z - shiftedOffset.z };
+        const transformBase = transformCoordinate({ x: 0, y: 0, z: 0 }, sourceSize, normalized);
+        const transformedAnchor = { x: pivot.x + transformBase.x,
+            y: pivot.y + transformBase.y, z: pivot.z + transformBase.z };
+        destinationOrigin = { x: target.x - transformedAnchor.x,
+            y: target.y - transformedAnchor.y, z: target.z - transformedAnchor.z };
+    }
     const volume = sourceSize.x * sourceSize.y * sourceSize.z;
     if (!Number.isSafeInteger(volume) || volume > MAX_VOLUME) throw new RangeError('unsafe or excessive schematic volume');
     if (!Array.isArray(schematic.cells) || schematic.cells.length !== volume) {
