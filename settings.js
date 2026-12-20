@@ -1,5 +1,13 @@
 const settings = {
     "minecraft_version": "auto", // or specific version like "1.21.6"
+    "schematic_placement_mode": "delicate", // delicate, raise, or balanced; destructive is not yet enabled
+    "schematic_continuation_policy": "ask", // ask, allow, deny, or off
+    "schematic_balanced_radius": 4, // integer from 0 to 16 blocks
+    "schematic_balanced_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
+    "schematic_balanced_strategy": "stepped", // all, stepped, or bisect
+    "schematic_balanced_step": 2, // integer from 1 to 16 blocks
+    "schematic_balanced_policy": "first_valid", // first_valid or exhaustive
+    "schematic_balanced_bisect_depth": 2, // integer from 0 to 3
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
     "port": 55916, // set to -1 to automatically scan for open ports
     "auth": "offline", // or "microsoft"
