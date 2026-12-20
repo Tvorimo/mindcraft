@@ -37,6 +37,8 @@ export class Agent {
         // what players said within settings.listen_cooldown of each other, waiting to be answered together
         this.player_messages = [];
         this.player_message_timer = null;
+        this._schematicCommandSource = null;
+        this._schematicClearPrompt = null;
         // timers the agent set for itself with !setTimer: {seconds, message, at, handle}. Saved with the memory
         this.timers = [];
         this._disconnectHandled = false;
@@ -170,7 +172,23 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
+        const respondOrConfirmSiteClear = (username, message) => {
+            const pending = this._schematicClearPrompt;
+            if (pending && username === pending.source) {
+                const answer = String(message).trim().toLowerCase();
+                if (/^(?:yes|y)$/.test(answer)) {
+                    pending.finish(true);
+                    return;
+                }
+                if (/^(?:no|n)$/.test(answer)) {
+                    pending.finish(false);
+                    return;
+                }
+            }
+            respondFunc(username, message);
+        };
+
+        this.bot.on('whisper', respondOrConfirmSiteClear);
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
@@ -178,7 +196,7 @@ export class Agent {
             // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
             // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;
-            respondFunc(username, message);
+            respondOrConfirmSiteClear(username, message);
         });
 
         // Set up auto-eat
@@ -219,6 +237,7 @@ export class Agent {
     }
 
     requestInterrupt() {
+        this.cancelSchematicClearPrompt('cancelled');
         this.bot.interrupt_code = true;
         this.bot.stopDigging();
         this.bot.collectBlock.cancelTask();
@@ -229,6 +248,48 @@ export class Agent {
     clearBotLogs() {
         this.bot.output = '';
         this.bot.interrupt_code = false;
+    }
+
+    cancelSchematicClearPrompt() {
+        this._schematicClearPrompt?.finish(false);
+    }
+
+    /** Ask only the player whose current request started this build; the response is single-use. */
+    async requestSchematicClearConsent({ source, isCurrent }) {
+        const allowedSource = typeof source === 'string' && source.length > 0 && source !== this.name &&
+            !serverProxy.isOtherAgent(source) &&
+            (settings.only_chat_with.length === 0 || settings.only_chat_with.includes(source));
+        if (!allowedSource || typeof this.bot?.whisper !== 'function' || typeof isCurrent !== 'function' ||
+            this.bot.interrupt_code || !isCurrent()) return false;
+
+        this.cancelSchematicClearPrompt('replaced');
+        return await new Promise((resolve) => {
+            let settled = false;
+            let timeout;
+            let poll;
+            const finish = (approved) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                clearInterval(poll);
+                if (this._schematicClearPrompt?.finish === finish) this._schematicClearPrompt = null;
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                resolve(approved === true && current && !this.bot.interrupt_code);
+            };
+            this._schematicClearPrompt = { source, finish };
+            timeout = setTimeout(() => finish(false), 30_000);
+            poll = setInterval(() => {
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                if (!current || this.bot.interrupt_code) finish(false);
+            }, 100);
+            try {
+                this.bot.whisper(source, 'The selected schematic site contains reviewed plant obstructions. Clear them for this build only? Reply yes or no within 30 seconds. Type allowlisting cannot prove natural provenance.');
+            } catch {
+                finish(false);
+            }
+        });
     }
 
     shutUp() {
@@ -339,7 +400,11 @@ export class Agent {
 
                 this.routeResponse(source, pre_message, command);
 
-                let execute_res = await executeCommand(this, command);
+                const previousSource = this._schematicCommandSource;
+                this._schematicCommandSource = source;
+                let execute_res;
+                try { execute_res = await executeCommand(this, command); }
+                finally { this._schematicCommandSource = previousSource; }
                 const command_name = command.commandName;
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
@@ -386,7 +451,11 @@ export class Agent {
         if (isAction(command.commandName) && command.commandName !== '!buildSchematic') {
             cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
         }
-        const result = await executeCommand(this, command);
+        const previousSource = this._schematicCommandSource;
+        this._schematicCommandSource = source;
+        let result;
+        try { result = await executeCommand(this, command); }
+        finally { this._schematicCommandSource = previousSource; }
         if (result)
             this.routeResponse(source, result);
         return result;

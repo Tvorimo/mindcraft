@@ -18,6 +18,7 @@ const schematicAir = new Set(['air', 'cave_air', 'void_air']);
 
 export function cancelSchematicBuild(agent, reason = 'replacement') {
     const pending = schematicBuilds.get(agent);
+    agent?.cancelSchematicClearPrompt?.(reason);
     const cancelled = cancelSchematicExecution(agent?.bot, pending?.recovery ?? null, reason);
     schematicBuilds.delete(agent);
     return cancelled;
@@ -142,11 +143,12 @@ async function settleSchematicCell({ bot }) {
     if (bot.interrupt_code) return;
 }
 
-async function prepareSchematicBuild(agent, pack, name, format) {
+async function prepareSchematicBuild(agent, pack, name, format, clearSite = false) {
     const bot = agent.bot;
     const version = bot.version;
+    const requestSource = agent._schematicCommandSource ?? null;
     const pending = schematicBuilds.get(agent);
-    if (pending && pending.pack === pack && pending.name === name && pending.version === version &&
+    if (pending && pending.requestSource === requestSource && pending.pack === pack && pending.name === name && pending.version === version &&
         (format === undefined || format === pending.format)) {
         return pending;
     }
@@ -167,6 +169,7 @@ async function prepareSchematicBuild(agent, pack, name, format) {
     const build = {
         pack, name, version, format: entry.format, entry, registry, schematic, options,
         sourceIdentity: Object.freeze({ path: entry.path, format: entry.format, version: entry.version }),
+        requestSource, clearSite: clearSite === true,
         catalogWarnings: catalog.warnings, readerWarnings: validated.warnings, recovery: null,
     };
     schematicBuilds.set(agent, build);
@@ -718,16 +721,17 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Build one exact compiled schematic from SCHEMATICS_DIR near your current position. Requires an exact active Java release; unsafe cells, unknown states, unsupported mappings, and obstructions fail closed.',
+        description: 'Build one exact compiled schematic from SCHEMATICS_DIR near your current position. Requires an exact active Java release; optionally set clearSite true for this build only. Other reviewed plant obstructions require one yes/no confirmation; unsafe or unclassified cells fail closed.',
         params: {
             'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
             'name': { type: 'string', description: 'Exact schematic directory name shown by listSchematics.' },
             'format': { type: 'string', description: 'Optional exact format (sponge or mcedit) when the catalogue has an ambiguous variant.', optional: true },
+            'clearSite': { type: 'boolean', description: 'Authorize clearing the reviewed plant allowlist for this build only; does not prove natural provenance.', optional: true, default: false },
         },
-        perform: runAsAction(async (agent, pack, name, format) => {
+        perform: runAsAction(async (agent, pack, name, format, clearSite = false) => {
             let build;
             try {
-                build = await prepareSchematicBuild(agent, pack, name, format);
+                build = await prepareSchematicBuild(agent, pack, name, format, clearSite);
                 for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
                     skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
                 }
@@ -738,6 +742,19 @@ export const actionsList = [
                     sourceIdentity: build.sourceIdentity,
                     options: build.options,
                     recovery: build.recovery,
+                    clearSite: build.clearSite,
+                    requestClearConsent: ({ identity }) => agent.requestSchematicClearConsent({
+                        source: build.requestSource,
+                        isCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&
+                            agent.bot?.world === identity.world && agent.bot?.game?.dimension === identity.dimension &&
+                            agent.bot?._client === identity.client && agent.bot?.entity === identity.entity &&
+                            agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
+                    }),
+                    isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
+                    digObstruction: async ({ bot, block }) => {
+                        if (bot.interrupt_code || !block?.diggable) throw new Error('Reviewed obstruction is no longer diggable');
+                        await bot.dig(block, true);
+                    },
                     Vec3Class: Vec3,
                     placeCell: placeSchematicCell,
                     settle: settleSchematicCell,

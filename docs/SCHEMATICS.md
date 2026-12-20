@@ -228,17 +228,25 @@ claim follows from planner tests.
 
 `executeBalancedSchematic(bot, schematic, options)` consumes a complete
 transformed plan, freshly revalidates its exact volume immediately before edits,
-then serializes single-cell `placeCell` calls in plan order. The executor does
-not dig, remove, or replace obstructions: each target must already be air or the
-exact requested state. Unknown/unloaded states, block entities, protected
-content, and any other obstruction fail closed. This intentionally avoids
-guessing natural-versus-player provenance; clearing such content requires a
-separately justified safety policy and is not available in this runtime slice.
-The adapter owns the actual placement primitive, but receives only a plan cell;
-it must not start parallel builder or inventory work. `settle` may wait for the
-adapter's operation to settle, and the executor confirms each resulting state
-and the final build volume. This is bounded local checking, not a Minecraft
-physics simulator or a promise about neighbor effects outside the planned cells.
+then serializes edits in plan order. The full declared volume is preflighted
+before any dig; unavailable, protected, unclassified, and non-allowlisted cells
+fail closed. Clearing is restricted to a reviewed set of ordinary grass/fern and
+flower blocks. Each selected plant is re-read immediately before digging and
+must be air afterward before placement continues. The adapter must not start
+parallel builder or inventory work. `settle` may wait for an edit to settle, and
+the executor confirms each resulting state and the final build volume. This is
+bounded local checking, not a Minecraft physics simulator or a promise about
+neighbor effects outside the planned cells.
+
+`clearSite: true` on the initial `!buildSchematic` call authorizes clearing only
+for that active in-memory build. Without it, an entirely safe preflight that
+finds allowlisted plants triggers one yes/no whisper to the player who started
+the request; there is no dig before an affirmative reply. The reply expires
+after 30 seconds, and decline, timeout, cancellation, or source/site/world
+change stops clearing. A new request does not inherit the consent. The allowlist
+classifies block types only: it cannot prove that a plant was naturally
+generated rather than placed by a player. Protected or unknown states are never
+covered by this confirmation.
 
 Only one executor operation per bot can be active. Cleanup runs before an
 eligible interruption can be returned. Recovery is an opaque in-memory handle
@@ -264,7 +272,10 @@ reports an empty catalogue plus `missing-directory`; it does not invoke a
 compiler or search another pack.
 
 `!buildSchematic` takes `pack` and `name` from the catalogue and accepts an
-optional `format` (`sponge` or `mcedit`) when more than one format matches. The
+optional `format` (`sponge` or `mcedit`) when more than one format matches, plus
+an optional `clearSite: true` one-build intent. When no intent is supplied,
+allowlisted plant obstructions require one yes/no confirmation from the
+requesting player; the reply is not reusable or persisted. The
 runtime selects only the bot's exact active Java release; there is no version,
 pack, or format fallback. It loads the selected file from the same
 `SCHEMATICS_DIR` configured above, uses the explicit `big` NBT encoding, runs

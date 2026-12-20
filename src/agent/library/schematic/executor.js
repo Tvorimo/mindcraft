@@ -1,5 +1,6 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
-    schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent, revalidateBalancedSchematicSite } from './site-validation.js';
+    isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
+    revalidateBalancedSchematicSite } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
@@ -17,6 +18,15 @@ function updateCandidateSnapshot(candidate, index, snapshot) {
     snapshots[index] = snapshot;
     const site = Object.freeze({ ...candidate.site, snapshots: Object.freeze(snapshots) });
     return Object.freeze({ ...candidate, site });
+}
+
+function sameSnapshot(left, right) {
+    const leftKeys = Object.keys(left.properties).sort();
+    const rightKeys = Object.keys(right.properties).sort();
+    return left.name === right.name && left.stateId === right.stateId && left.attached === right.attached &&
+        left.diggable === right.diggable && left.boundingBox === right.boundingBox &&
+        leftKeys.length === rightKeys.length && leftKeys.every((key, index) => key === rightKeys[index] &&
+            typeof left.properties[key] === typeof right.properties[key] && left.properties[key] === right.properties[key]);
 }
 
 function defaultCleanup(bot) {
@@ -67,6 +77,10 @@ export async function executeBalancedSchematic(bot, schematic, {
     sourceIdentity = schematic,
     options = {},
     recovery = null,
+    clearSite = false,
+    requestClearConsent = () => false,
+    isClearSiteCurrent = () => true,
+    digObstruction = null,
     Vec3Class,
     placeCell,
     settle = async () => {},
@@ -84,6 +98,10 @@ export async function executeBalancedSchematic(bot, schematic, {
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
         throw new TypeError('vector implementation and one-cell placement adapter are required');
+    }
+    if (typeof clearSite !== 'boolean' || typeof requestClearConsent !== 'function' || typeof isClearSiteCurrent !== 'function' ||
+        (digObstruction !== null && typeof digObstruction !== 'function')) {
+        throw new TypeError('site-clear consent callbacks and boolean intent are invalid');
     }
     if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' || typeof plan !== 'function' ||
         typeof isInterrupted !== 'function' || typeof isTemporaryInterruption !== 'function') {
@@ -155,16 +173,49 @@ export async function executeBalancedSchematic(bot, schematic, {
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
         const fresh = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
         check();
+        const clearable = [];
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
             const placeIntoAir = !schematicAirNames.has(cell.name) && schematicAirNames.has(existing.name);
-            if (!schematicCellMatches(existing, cell) && !placeIntoAir) {
+            if (schematicCellMatches(existing, cell) || placeIntoAir) continue;
+            if (isClearableSiteObstruction(existing)) {
+                clearable.push(Object.freeze({ index, position: cell.position, name: existing.name }));
+                continue;
+            }
+            {
                 throw executionError('SCHEMATIC_SITE_UNSAFE',
-                    `Refusing to clear or replace an obstruction with uncertain provenance at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    `Preflight rejected an unavailable, protected, unclassified, or non-allowlisted obstruction at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
         }
-        candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
+        const clearableIndices = new Set(clearable.map(({ index }) => index));
+        if (clearable.length > 0) {
+            if (digObstruction === null) {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Reviewed site obstructions cannot be cleared by this execution adapter');
+            }
+            let authorized = clearSite || record.siteClearAuthorized === true;
+            if (!authorized) {
+                authorized = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
+                    sourceIdentity, identity }));
+            }
+            if (authorized !== true || !isClearSiteCurrent()) {
+                if (!operation.cancelled) {
+                    operation.cancelled = true;
+                    operation.reason = 'site-clear-consent-invalidated';
+                }
+                throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Site-clear confirmation was declined, cancelled, expired, or invalidated');
+            }
+            record.siteClearAuthorized = true;
+            check();
+            const afterConsent = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+            check();
+            if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, fresh.snapshots[index]))) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', 'The source site changed after site-clear confirmation');
+            }
+            candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: afterConsent.snapshots }) });
+        } else {
+            candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
+        }
         record.candidate = candidate;
 
         // Stable x-fastest plan order already visits lower layers before upper layers.
@@ -178,11 +229,48 @@ export async function executeBalancedSchematic(bot, schematic, {
                 const expected = candidate.site.plan.cells[index];
                 const observed = current.snapshots[index];
                 const placeIntoAir = !schematicAirNames.has(expected.name) && schematicAirNames.has(observed.name);
-                if (!schematicCellMatches(observed, expected) && !placeIntoAir) {
+                if (!schematicCellMatches(observed, expected) && !placeIntoAir &&
+                    !(clearableIndices.has(index) && isClearableSiteObstruction(observed))) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'The build volume changed; execution stopped without clearing uncertain content');
                 }
             }
             if (schematicCellMatches(current.snapshots[cell.index], cell)) {
+                addCompletedSchematicWork(handle, cell.index);
+                continue;
+            }
+
+            let currentSnapshot = current.snapshots[cell.index];
+            if (!schematicAirNames.has(currentSnapshot.name) && !schematicCellMatches(currentSnapshot, cell)) {
+                if (!clearableIndices.has(cell.index) || !isClearableSiteObstruction(currentSnapshot) || !isClearSiteCurrent() ||
+                    (!clearSite && !record.siteClearAuthorized)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Site-clear authorization or reviewed obstruction became invalid');
+                }
+                const position = cell.position;
+                let obstructionBlock;
+                try { obstructionBlock = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+                catch { obstructionBlock = null; }
+                check();
+                const obstructionSnapshot = captureSchematicBlockState(bot, obstructionBlock, position);
+                if (!sameSnapshot(obstructionSnapshot, currentSnapshot) || !isClearableSiteObstruction(obstructionSnapshot)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed obstruction changed immediately before digging');
+                }
+                check();
+                operation.uncertainEdit = true;
+                await digObstruction({ bot, cell, position, block: obstructionBlock, sourceIdentity, options, recovery: handle });
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Site clearing was cancelled or the world changed during the dig');
+                }
+                const afterDig = captureSchematicBlockState(bot,
+                    bot.blockAt(new Vec3Class(position.x, position.y, position.z)), position);
+                if (!schematicAirNames.has(afterDig.name)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Clearing was not verified as air at ${position.x},${position.y},${position.z}`);
+                }
+                candidate = updateCandidateSnapshot(candidate, cell.index, afterDig);
+                record.candidate = candidate;
+                currentSnapshot = afterDig;
+                operation.uncertainEdit = false;
+            }
+            if (schematicAirNames.has(cell.name) && schematicAirNames.has(currentSnapshot.name)) {
                 addCompletedSchematicWork(handle, cell.index);
                 continue;
             }

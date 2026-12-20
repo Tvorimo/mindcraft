@@ -5,6 +5,12 @@ const MAX_VOLUME = 1_000_000;
 const MAX_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
+const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
+    'grass', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
+    'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip',
+    'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower',
+    'lily_of_the_valley',
+]);
 const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
 
 function siteError(code, message) {
@@ -157,6 +163,14 @@ export function isProtectedSiteObstruction(snapshot) {
         PROTECTED_NAME.test(snapshot.name) || /^(?:water|lava|powder_snow|fire|cactus|magma_block)$/.test(snapshot.name)) return true;
     return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
         value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+/** True only for the small reviewed plant set; this cannot establish natural provenance. */
+export function isClearableSiteObstruction(snapshot) {
+    return Boolean(snapshot && CLEARABLE_SITE_OBSTRUCTIONS.has(snapshot.name) &&
+        snapshot.attached === '[null,null,null,null]' && snapshot.diggable !== false &&
+        snapshot.boundingBox === 'block' && Object.keys(snapshot.properties).length === 0 &&
+        !isProtectedSiteObstruction(snapshot));
 }
 
 function checkClock(now) {
