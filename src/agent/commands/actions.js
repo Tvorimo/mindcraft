@@ -853,6 +853,8 @@ export const actionsList = [
                     sourceIdentity: build.sourceIdentity,
                     options: build.options,
                     placementOptions: build.resolvedPlacement,
+                    destructiveIntent: build.resolvedPlacement.mode === 'destructive' &&
+                        build.resolvedPlacement.modeSource !== 'default',
                     recovery: build.recovery,
                     clearSite: build.clearSite,
                     onSiteSelected: async ({ origin, mode: selectedMode }) => {
@@ -864,6 +866,12 @@ export const actionsList = [
                         const saved = await build.memory.update(build.memoryIdentity, {
                             schemaVersion: 1, pack: build.pack, name: build.name, release: build.entry.version,
                             format: build.entry.format, origin, orientation: build.orientation, mode: selectedMode,
+                            ...(['destructive', 'grading'].includes(selectedMode) ? { gradingOptions: {
+                                gradingMaxCut: build.resolvedPlacement.gradingMaxCut,
+                                gradingMaxFill: build.resolvedPlacement.gradingMaxFill,
+                                gradingMaxReads: build.resolvedPlacement.gradingMaxReads,
+                                gradingMaxEdits: build.resolvedPlacement.gradingMaxEdits,
+                            } } : {}),
                         });
                         if (!saved) skills.log(agent.bot, 'Warning [SCHEMATIC_MEMORY_WRITE_FAILED]: selected site could not be remembered; the build may continue, but continuation is unavailable.');
                     },
@@ -875,8 +883,35 @@ export const actionsList = [
                             agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
                     }),
                     isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
-                    digObstruction: async ({ bot, block }) => {
+                    requestDestructiveConsent: ({ identity, footprint, occupied }) => agent.requestSchematicConsent({
+                        source: build.requestSource,
+                        isCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&
+                            agent.bot?.world === identity.world && agent.bot?.game?.dimension === identity.dimension &&
+                            agent.bot?._client === identity.client && agent.bot?.entity === identity.entity &&
+                            agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
+                        message: `Destructive schematic rebuild will clear and reconstruct ${occupied} occupied cells inside ` +
+                            `${footprint.size.x}x${footprint.size.y}x${footprint.size.z} at ${footprint.origin.x},${footprint.origin.y},${footprint.origin.z}; ` +
+                            `authored air remains empty and nothing outside the footprint is authorized. Approve this build only? Reply yes or no within 30 seconds.`,
+                    }),
+                    isDestructiveConsentCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
+                    validateDigTool: async ({ bot, block }) => {
+                        if (bot.interrupt_code || !block?.diggable) return false;
+                        if (bot.game?.gameMode === 'creative') return true;
+                        if (typeof bot.tool?.equipForBlock !== 'function') return false;
+                        try {
+                            await bot.tool.equipForBlock(block, { requireHarvest: true });
+                            return !bot.interrupt_code;
+                        } catch { return false; }
+                    },
+                    digObstruction: async ({ bot, block, destructive = false }) => {
                         if (bot.interrupt_code || !block?.diggable) throw new Error('Reviewed obstruction is no longer diggable');
+                        if (destructive && bot.game?.gameMode !== 'creative') {
+                            if (typeof bot.tool?.equipForBlock !== 'function') throw new Error('A verified harvesting tool is unavailable');
+                            await bot.tool.equipForBlock(block, { requireHarvest: true });
+                            if (bot.interrupt_code || (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block))) {
+                                throw new Error('The required harvesting tool is no longer usable');
+                            }
+                        }
                         await bot.dig(block, true);
                     },
                     Vec3Class: Vec3,
@@ -896,7 +931,10 @@ export const actionsList = [
                 });
                 if (outcome.status === 'interrupted') {
                     build.recovery = outcome.recovery;
-                    return `Schematic build paused after ${outcome.completedWork.length} confirmed cells by an eligible temporary safety interruption. Repeat !buildSchematic with the same pack and name to resume after cleanup and fresh validation.`;
+                    const destructiveSummary = outcome.editSummary
+                        ? ` Destructive journal: ${outcome.editSummary.completed} verified edits, ${outcome.editSummary.uncertain} uncertain edits; a repeated request performs fresh preflight${outcome.editSummary.uncertain ? ' and will not assume the uncertain edit succeeded' : ''}.`
+                        : '';
+                    return `Schematic build paused after ${outcome.completedWork.length} confirmed cells by an eligible temporary safety interruption.${destructiveSummary} Repeat !buildSchematic with the same pack and name to resume after cleanup and fresh validation.`;
                 }
                 schematicBuilds.delete(agent);
                 if (build.memoryIdentity) schematicMemoryIdentities.set(agent, build.memoryIdentity);
@@ -938,6 +976,9 @@ export const actionsList = [
                     onSelection: (snapshot) => {
                         selected = snapshot;
                         if (!snapshot.record) return;
+                        if (snapshot.record.mode === 'destructive' || snapshot.record.mode === 'grading') {
+                            throw new Error(`Remembered ${snapshot.record.mode} work cannot be resumed through delicate continuation; issue a fresh !buildSchematic request for full preflight${snapshot.record.mode === 'destructive' ? ' and fresh demolition authorization' : ''}.`);
+                        }
                         selection.identity = snapshot.identity;
                         if (selection.cancelled) {
                             if (selection.reason === 'explicit-stop' || selection.reason === 'replacement') {

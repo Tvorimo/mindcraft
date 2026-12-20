@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { executeBalancedSchematic } from '../../src/agent/library/schematic/executor.js';
+import { executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { getSchematicRecoveryRecord } from '../../src/agent/library/schematic/recovery.js';
 
 class Vec3 {
@@ -18,7 +18,7 @@ const key = ({ x, y, z }) => `${x},${y},${z}`;
 
 function block(name) {
     const definition = definitions[name] ?? { stateId: 99 };
-    return { name, stateId: definition.stateId, diggable: true,
+    return { name, stateId: definition.stateId, diggable: true, hardness: 1,
         boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) };
 }
 
@@ -201,4 +201,34 @@ test('a dig that does not produce air is unconfirmed and prevents placement', as
     }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
     assert.equal(f.calls.digs, 1);
     assert.equal(f.calls.placements, 0);
+});
+
+test('balanced plant-clearing consent and clearSite never authorize a destructive rebuild', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('20,79,20', block('stone'));
+    let destructivePrompts = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, clearSite: true, destructiveIntent: false,
+        validateDigTool: () => true,
+        requestDestructiveConsent: () => { destructivePrompts++; return false; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(destructivePrompts, 1);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
+test('destructive human approval is separate, one-shot, and applies only to the current attempt', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('20,79,20', block('stone'));
+    let promptContext;
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, destructiveIntent: false,
+        validateDigTool: () => true,
+        requestDestructiveConsent: (context) => { promptContext = context; return true; },
+        isDestructiveConsentCurrent: () => true,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(promptContext.occupied, 1);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 1, placements: 1 });
 });

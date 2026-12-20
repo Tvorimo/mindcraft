@@ -1,7 +1,11 @@
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
     planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
-    schematicCellSatisfied, selectedSchematicPosition, validateDelicatePlacementSupport } from './site-validation.js';
+    schematicCellSatisfied, selectedSchematicPosition, validateDelicatePlacementSupport,
+    isSafeDestructiveSiteCell, isSchematicBotSupportPosition, isUnsafeSchematicPreparationHazard,
+    snapshotSchematicPlan, schematicSiteLimits } from './site-validation.js';
 import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { planBalancedSchematicSite } from './planner.js';
 import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
@@ -10,7 +14,7 @@ import { resolveSchematicPlacementOptions } from './placement-options.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
     invalidateSchematicRecovery, schematicRecoveryError, setSchematicRecoveryEligible,
-    snapshotSchematicRecoveryOptions } from './recovery.js';
+    snapshotSchematicRecoveryOptions, recordSchematicEdit, completeSchematicEdit } from './recovery.js';
 
 const activeOperations = new WeakMap();
 
@@ -27,6 +31,92 @@ function updateCandidateSnapshot(candidate, index, snapshot) {
 
 function selectedOrigin(candidate) {
     return selectedSchematicPosition(candidate.site.plan.origin, candidate);
+}
+
+async function planDestructiveSite(bot, schematic, { Vec3Class, isInterrupted, now, yieldControl,
+    maxWorldReads, maxDurationMs, attemptIdentity }) {
+    const plan = snapshotSchematicPlan(schematic);
+    const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const clock = now ?? (() => performance.now());
+    const yieldEvents = yieldControl ?? yieldToEvents;
+    const readLimit = maxWorldReads ?? schematicSiteLimits.maxWorldReads;
+    const durationLimit = maxDurationMs ?? schematicSiteLimits.maxDurationMs;
+    const feet = bot.entity?.position;
+    if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) {
+        throw executionError('SCHEMATIC_SITE_UNSAFE', 'Cannot protect live bot footing for destructive execution');
+    }
+    const footingPosition = Object.freeze({ x: Math.floor(feet.x), y: Math.floor(feet.y) - 1, z: Math.floor(feet.z) });
+    const topReads = plan.size.x * plan.size.z;
+    const requiredReads = plan.cells.length + topReads + 1;
+    if (!Number.isSafeInteger(readLimit) || readLimit < requiredReads || readLimit > schematicSiteLimits.maxWorldReads ||
+        !Number.isFinite(durationLimit) || durationLimit <= 0 || durationLimit > schematicSiteLimits.maxDurationMs) {
+        throw executionError('SCHEMATIC_SITE_BUDGET', 'Destructive complete-volume inspection exceeds its bounded world-read or time budget');
+    }
+    const started = clock();
+    let reads = 0;
+    const snapshots = [];
+    const check = () => {
+        assertSchematicAttemptCurrent(bot, identity, isInterrupted);
+        const current = clock();
+        if (!Number.isFinite(current)) throw new TypeError('monotonic clock must return a finite number');
+        if (current - started >= durationLimit) {
+            throw executionError('SCHEMATIC_SITE_BUDGET', 'Destructive complete-volume inspection exceeded its time budget');
+        }
+    };
+    for (let index = 0; index < plan.cells.length; index++) {
+        check();
+        if (reads >= readLimit) throw executionError('SCHEMATIC_SITE_BUDGET', 'Destructive complete-volume inspection exceeded its world-read budget');
+        const cell = plan.cells[index];
+        reads++;
+        let block;
+        try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
+        catch { block = null; }
+        check();
+        snapshots.push(captureSchematicBlockState(bot, block, cell.position));
+        if ((index + 1) % 128 === 0 && index + 1 < plan.cells.length) {
+            await yieldEvents();
+            check();
+        }
+    }
+    for (let z = 0; z < plan.size.z; z++) for (let x = 0; x < plan.size.x; x++) {
+        check();
+        if (reads >= readLimit) throw executionError('SCHEMATIC_SITE_BUDGET', 'Destructive boundary inspection exceeded its world-read budget');
+        const position = { x: plan.origin.x + x, y: plan.origin.y + plan.size.y, z: plan.origin.z + z };
+        reads++;
+        let block;
+        try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+        catch { block = null; }
+        const snapshot = captureSchematicBlockState(bot, block, position);
+        if (!schematicAirNames.has(snapshot.name)) {
+            throw executionError('SCHEMATIC_SITE_UNSAFE', `Destructive rebuild refuses an occupied outside top boundary at ${position.x},${position.y},${position.z}`);
+        }
+        if (reads % 128 === 0 && (z + 1 < plan.size.z || x + 1 < plan.size.x)) {
+            await yieldEvents();
+            check();
+        }
+    }
+    check();
+    if (reads >= readLimit) throw executionError('SCHEMATIC_SITE_BUDGET', 'Destructive footing inspection exceeded its world-read budget');
+    reads++;
+    let footingBlock;
+    try { footingBlock = bot.blockAt(new Vec3Class(footingPosition.x, footingPosition.y, footingPosition.z)); }
+    catch { footingBlock = null; }
+    const footing = captureSchematicBlockState(bot, footingBlock, footingPosition);
+    if (footing.boundingBox !== 'block' || isUnsafeSchematicPreparationHazard(footing)) {
+        throw executionError('SCHEMATIC_SITE_UNSAFE', 'Live bot footing is not a verified safe solid support');
+    }
+    check();
+    const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots), footing,
+        footingPosition, complete: true });
+    const occupied = snapshots.filter((snapshot) => !schematicAirNames.has(snapshot.name)).length;
+    return Object.freeze({ dx: 0, dz: 0, obstructions: occupied, complete: true, site,
+        search: Object.freeze({ reads, candidatesVisited: 1, candidatesTotal: 1, strategy: 'fixed', selection: 'first_valid' }) });
+}
+
+function isInsideDestructiveBounds(position, plan) {
+    return position.x >= plan.origin.x && position.x < plan.origin.x + plan.size.x &&
+        position.y >= plan.origin.y && position.y < plan.origin.y + plan.size.y &&
+        position.z >= plan.origin.z && position.z < plan.origin.z + plan.size.z;
 }
 
 function sameSnapshot(left, right) {
@@ -90,6 +180,10 @@ async function executeSchematicMode(bot, schematic, {
     clearSite = false,
     requestClearConsent = () => false,
     isClearSiteCurrent = () => true,
+    destructiveIntent = false,
+    requestDestructiveConsent = () => false,
+    isDestructiveConsentCurrent = () => true,
+    validateDigTool = null,
     digObstruction = null,
     Vec3Class,
     placeCell,
@@ -113,6 +207,8 @@ async function executeSchematicMode(bot, schematic, {
         throw new TypeError('vector implementation and one-cell placement adapter are required');
     }
     if (typeof clearSite !== 'boolean' || typeof requestClearConsent !== 'function' || typeof isClearSiteCurrent !== 'function' ||
+        typeof destructiveIntent !== 'boolean' || typeof requestDestructiveConsent !== 'function' ||
+        typeof isDestructiveConsentCurrent !== 'function' || (validateDigTool !== null && typeof validateDigTool !== 'function') ||
         (digObstruction !== null && typeof digObstruction !== 'function')) {
         throw new TypeError('site-clear consent callbacks and boolean intent are invalid');
     }
@@ -189,13 +285,13 @@ async function executeSchematicMode(bot, schematic, {
             record = getSchematicRecoveryRecord(handle);
         } else {
             identity = captureSchematicAttemptIdentity(bot);
-            const selectedPlan = mode === 'raise' ? planRaiseSchematicSite :
-                plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
+        const selectedPlan = mode === 'raise' ? planRaiseSchematicSite : mode === 'destructive' ? planDestructiveSite :
+            plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
             candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
             if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
-                ((mode === 'delicate' || mode === 'raise') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
+            ((mode === 'delicate' || mode === 'raise' || mode === 'destructive') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
                 (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
             }
@@ -203,12 +299,19 @@ async function executeSchematicMode(bot, schematic, {
             record = getSchematicRecoveryRecord(handle);
         }
 
+        if (recovery && mode === 'destructive') {
+            invalidateSchematicRecovery(handle, 'fresh-preflight-required');
+            throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID',
+                'Destructive continuation requires a new full preflight and fresh authorization; repeat the build without a recovery handle');
+        }
+
         check();
         const validationOptions = { Vec3Class, isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
         const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateBalancedSchematicSite;
         const fresh = mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, validationOptions) :
-            await revalidate(bot, candidate, validationOptions);
+            mode === 'destructive' ? Object.freeze({ snapshots: candidate.site.snapshots }) :
+                await revalidate(bot, candidate, validationOptions);
         check();
         let authorizedSnapshots = record.siteClearSnapshots;
         if (authorizedSnapshots && authorizedSnapshots.some((snapshot, index) => snapshot &&
@@ -247,6 +350,7 @@ async function executeSchematicMode(bot, schematic, {
         for (let index = 0; index < candidate.site.plan.cells.length; index++) {
             const cell = candidate.site.plan.cells[index];
             const existing = fresh.snapshots[index];
+            if (mode === 'destructive') continue;
             if (mode === 'raise') {
                 if (!schematicCellMatches(existing, cell) && !schematicAirNames.has(existing.name)) {
                     throw executionError('SCHEMATIC_SITE_UNSAFE',
@@ -319,6 +423,183 @@ async function executeSchematicMode(bot, schematic, {
             check();
             await onSiteSelected(Object.freeze({ candidate, mode, origin: selectedOrigin(candidate), options: record.options }));
             check();
+        }
+        if (mode === 'destructive') {
+            const plan = candidate.site.plan;
+            const expected = [...fresh.snapshots];
+            const occupied = [];
+            for (let index = 0; index < plan.cells.length; index++) {
+                check();
+                const cell = plan.cells[index];
+                const snapshot = fresh.snapshots[index];
+                if (!schematicAirNames.has(snapshot.name)) {
+                    if (!isSafeDestructiveSiteCell(snapshot, { bot, position: cell.position })) {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE',
+                            `Destructive preflight found an unsafe, protected, or bot-support block at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    if (typeof validateDigTool !== 'function' ||
+                        await validateDigTool({ bot, cell, position: cell.position, block: bot.blockAt(new Vec3Class(
+                            cell.position.x, cell.position.y, cell.position.z)), sourceIdentity, options: record.options }) !== true) {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE',
+                            `Required harvesting tool is unavailable for ${snapshot.name} at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    check();
+                    occupied.push(Object.freeze({ cell, snapshot }));
+                }
+            }
+            if (occupied.length > 0 && typeof digObstruction !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Destructive edits require the existing safe dig adapter; no world changes were made');
+            }
+            let authorized = destructiveIntent === true;
+            if (!authorized) {
+                authorized = await requestDestructiveConsent(Object.freeze({ bot, sourceIdentity, identity,
+                    footprint: Object.freeze({ origin: plan.origin, size: plan.size }), occupied: occupied.length }));
+            }
+            if (authorized !== true || !isDestructiveConsentCurrent()) {
+                operation.cancelled = true;
+                operation.reason = 'destructive-consent-invalidated';
+                throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Destructive rebuild consent was declined, cancelled, expired, or invalidated');
+            }
+            check();
+            const ordered = [...occupied].sort((left, right) => right.cell.position.y - left.cell.position.y ||
+                left.cell.position.z - right.cell.position.z || left.cell.position.x - right.cell.position.x);
+            const liveFooting = (position) => {
+                const feet = bot.entity?.position;
+                if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live bot footing became unverifiable during destructive execution');
+                }
+                const footingPosition = { x: Math.floor(feet.x), y: Math.floor(feet.y) - 1, z: Math.floor(feet.z) };
+                if (position.x === footingPosition.x && position.y === footingPosition.y && position.z === footingPosition.z) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Destructive edit would remove the bot support block');
+                }
+                let block;
+                try { block = bot.blockAt(new Vec3Class(footingPosition.x, footingPosition.y, footingPosition.z)); }
+                catch { block = null; }
+                const snapshot = captureSchematicBlockState(bot, block, footingPosition);
+                if (snapshot.boundingBox !== 'block' || isUnsafeSchematicPreparationHazard(snapshot)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live bot footing is no longer a verified safe solid support');
+                }
+                const planned = candidate.site.footingPosition && keyPosition(candidate.site.footingPosition) === keyPosition(footingPosition)
+                    ? candidate.site.footing : null;
+                if (planned && !sameSnapshot(snapshot, planned)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live bot footing changed after destructive preflight');
+                }
+                return footingPosition;
+            };
+            const keyPosition = (position) => `${position.x},${position.y},${position.z}`;
+            const readExact = async (cell, expectedSnapshot, phase) => {
+                check();
+                if (!isInsideDestructiveBounds(cell.position, plan)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Destructive edit escaped its validated schematic bounds');
+                }
+                await liveFooting(cell.position);
+                if (cell.position.y === plan.origin.y + plan.size.y - 1) {
+                    const above = { x: cell.position.x, y: plan.origin.y + plan.size.y, z: cell.position.z };
+                    let aboveBlock;
+                    try { aboveBlock = bot.blockAt(new Vec3Class(above.x, above.y, above.z)); }
+                    catch { aboveBlock = null; }
+                    const aboveSnapshot = captureSchematicBlockState(bot, aboveBlock, above);
+                    if (!schematicAirNames.has(aboveSnapshot.name)) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', 'Occupied outside top boundary could fall or enter the destructive footprint');
+                    }
+                }
+                let block;
+                try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
+                catch { block = null; }
+                const snapshot = captureSchematicBlockState(bot, block, cell.position);
+                if (!sameSnapshot(snapshot, expectedSnapshot)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Destructive ${phase} target changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                return { block, snapshot };
+            };
+            const airAfter = (snapshot) => schematicAirNames.has(snapshot.name);
+            for (const { cell } of ordered) {
+                const before = expected[cell.index];
+                const { block, snapshot } = await readExact(cell, before, 'dig');
+                if (!isSafeDestructiveSiteCell(snapshot, { bot, position: cell.position }) ||
+                    typeof validateDigTool !== 'function' ||
+                    await validateDigTool({ bot, cell, position: cell.position, block, sourceIdentity, options: record.options }) !== true) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive dig safety or tool availability changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                const journalIndex = recordSchematicEdit(handle, { position: cell.position, kind: 'dig', expectedBefore: snapshot,
+                    expectedAfter: Object.freeze({ kind: 'air' }) });
+                operation.uncertainEdit = true;
+                await digObstruction(Object.freeze({ bot, cell, position: cell.position, block, sourceIdentity,
+                    options: record.options, recovery: handle, destructive: true }));
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive dig was interrupted or the world identity changed');
+                }
+                let after;
+                try { after = captureSchematicBlockState(bot, bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)), cell.position); }
+                catch { after = null; }
+                if (!after || !airAfter(after)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Destructive dig postcondition was not air at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                completeSchematicEdit(handle, journalIndex, after);
+                expected[cell.index] = after;
+                operation.uncertainEdit = false;
+                if (schematicAirNames.has(cell.name)) addCompletedSchematicWork(handle, cell.index);
+            }
+            for (const cell of plan.cells) {
+                if (!schematicAirNames.has(cell.name)) continue;
+                const { snapshot } = await readExact(cell, expected[cell.index], 'authored-air verification');
+                if (!schematicAirNames.has(snapshot.name)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Authored air changed before reconstruction at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+            }
+            const placementOrder = [...plan.cells].sort((left, right) => left.position.y - right.position.y ||
+                left.position.z - right.position.z || left.position.x - right.position.x);
+            for (const cell of placementOrder) {
+                if (schematicAirNames.has(cell.name)) continue;
+                const { snapshot } = await readExact(cell, expected[cell.index], 'placement');
+                if (!schematicAirNames.has(snapshot.name)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive rebuild expected verified air at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                const journalIndex = recordSchematicEdit(handle, { position: cell.position, kind: 'place', expectedBefore: snapshot,
+                    expectedAfter: Object.freeze({ kind: 'cell', name: cell.name, stateId: cell.stateId, properties: cell.properties }) });
+                operation.uncertainEdit = true;
+                await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class,
+                    sourceIdentity, options: record.options, recovery: handle, destructive: true }));
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive placement was interrupted or the world identity changed');
+                }
+                await settle({ bot, cell, position: cell.position, recovery: handle });
+                if (operation.cancelled || record.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive placement could not be confirmed after settling');
+                }
+                let placedSnapshot;
+                try { placedSnapshot = captureSchematicBlockState(bot,
+                    bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)), cell.position); }
+                catch { placedSnapshot = null; }
+                if (!placedSnapshot || !schematicCellMatches(placedSnapshot, cell) ||
+                    placedSnapshot.attached !== '[null,null,null,null]') {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Destructive placement postcondition failed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                completeSchematicEdit(handle, journalIndex, placedSnapshot);
+                expected[cell.index] = placedSnapshot;
+                candidate = updateCandidateSnapshot(candidate, cell.index, placedSnapshot);
+                record.candidate = candidate;
+                addCompletedSchematicWork(handle, cell.index);
+                operation.uncertainEdit = false;
+            }
+            for (let index = 0; index < plan.cells.length; index++) {
+                const cell = plan.cells[index];
+                const observed = expected[index];
+                if (schematicAirNames.has(cell.name) ? !schematicAirNames.has(observed.name) : !schematicCellMatches(observed, cell)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive final state is not verified at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+            }
+            const journal = describeSchematicRecovery(handle).journal;
+            outcome = Object.freeze({ status: 'completed', mode, origin: selectedOrigin(candidate), recovery: null,
+                completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)),
+                editSummary: Object.freeze({ completed: journal.filter((entry) => entry.outcome === 'completed').length,
+                    uncertain: journal.filter((entry) => entry.outcome === 'uncertain').length }) });
+            await clean();
+            check();
+            consumeSchematicRecovery(handle);
+            return outcome;
         }
         if (mode === 'raise') {
             for (const cell of candidate.site.foundation) {
@@ -464,6 +745,14 @@ async function executeSchematicMode(bot, schematic, {
         return outcome;
     } catch (error) {
         primaryError = error;
+        if (mode === 'destructive' && error instanceof Error && record?.journal?.length) {
+            const completed = record.journal.filter((entry) => entry.outcome === 'completed').length;
+            const uncertain = record.journal.filter((entry) => entry.outcome === 'uncertain').length;
+            error.editSummary = Object.freeze({ completed, uncertain });
+            if (!String(error.message).includes('destructive edit journal:')) {
+                error.message = `${error.message} (destructive edit journal: ${completed} verified, ${uncertain} uncertain)`;
+            }
+        }
         const interrupted = mode !== 'raise' && error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !operation.cancelled &&
             !record?.invalidated && !operation.uncertainEdit && isSchematicAttemptIdentityCurrent(bot, identity);
         if (interrupted) {
@@ -475,6 +764,15 @@ async function executeSchematicMode(bot, schematic, {
                     await clean();
                     if (operation.cancelled || record?.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
                         throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated during cleanup');
+                    }
+                    if (mode === 'destructive') {
+                        const journal = describeSchematicRecovery(handle)?.journal ?? [];
+                        invalidateSchematicRecovery(handle, 'fresh-preflight-required');
+                        outcome = Object.freeze({ status: 'interrupted', mode, origin: selectedOrigin(candidate), recovery: null,
+                            completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)),
+                            editSummary: Object.freeze({ completed: journal.filter((entry) => entry.outcome === 'completed').length,
+                                uncertain: journal.filter((entry) => entry.outcome === 'uncertain').length }) });
+                        return outcome;
                     }
                     if (!setSchematicRecoveryEligible(handle, true)) throw new Error('World lifecycle events are not sufficiently observable for safe recovery');
                     outcome = Object.freeze({ status: 'interrupted', ...(includeModeMetadata ? { mode,
@@ -504,16 +802,21 @@ export function executeSchematic(bot, schematic, {
     placementOptions = {}, config, ...executionOptions
 } = {}) {
     const resolved = resolveSchematicPlacementOptions(placementOptions, config);
-    if (resolved.mode === 'destructive') {
-        throw executionError('SCHEMATIC_DESTRUCTIVE_NOT_ENABLED',
-            'Destructive schematic execution is not enabled yet; no build, clearing, or world inspection was started.');
-    }
     if (resolved.mode === 'grading') {
         throw executionError('SCHEMATIC_GRADING_NOT_ENABLED',
             'Terrain-grading execution is not enabled yet; no build, grading, or world inspection was started.');
     }
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const recoveryOptions = { ...(executionOptions.options ?? {}), placement: resolved };
+    if (resolved.mode === 'destructive') {
+        return executeSchematicMode(bot, schematic, {
+            ...executionOptions,
+            options: recoveryOptions,
+            clearSite: false,
+            destructiveIntent: executionOptions.destructiveIntent ?? resolved.modeSource !== 'default',
+            plan: planDestructiveSite,
+        }, 'destructive', true);
+    }
     if (resolved.mode === 'delicate') {
         return executeSchematicMode(bot, schematic, {
             ...executionOptions,

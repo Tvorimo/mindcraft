@@ -9,9 +9,10 @@ import { TextDecoder } from 'node:util';
 export const SCHEMATIC_OPERATION_MEMORY_MAX_BYTES = 4096;
 
 const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode'];
+const GRADING_OPTION_KEYS = ['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits'];
 const ORIGIN_KEYS = ['x', 'y', 'z'];
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
-const MODES = new Set(['delicate', 'balanced', 'raise']);
+const MODES = new Set(['delicate', 'balanced', 'raise', 'grading', 'destructive']);
 const runtimeStates = new Map();
 const WARNING_DETAILS = Object.freeze({
     absent: Object.freeze({ code: 'SCHEMATIC_MEMORY_ABSENT', message: 'No remembered schematic operation is available.' }),
@@ -56,12 +57,25 @@ function sameJournalVersion(left, right) {
 
 /** Return a frozen copy of the deliberately small persisted operation contract. */
 export function validateSchematicOperationRecord(value) {
-    const descriptors = ownPlainData(value, RECORD_KEYS);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) throw memoryError('corrupt');
+    const allDescriptors = Object.getOwnPropertyDescriptors(value);
+    const allKeys = Reflect.ownKeys(allDescriptors);
+    const hasGradingOptions = allKeys.includes('gradingOptions');
+    const expectedKeys = hasGradingOptions ? [...RECORD_KEYS, 'gradingOptions'] : RECORD_KEYS;
+    if (allKeys.length !== expectedKeys.length || allKeys.some((key) => typeof key !== 'string' || !expectedKeys.includes(key)) ||
+        expectedKeys.some((key) => !allDescriptors[key]?.enumerable || !Object.hasOwn(allDescriptors[key], 'value'))) {
+        throw memoryError('corrupt');
+    }
+    const descriptors = Object.fromEntries(expectedKeys.map((key) => [key, allDescriptors[key]]));
     const field = (key) => descriptors[key].value;
     if (field('schemaVersion') !== 1 || !boundedLabel(field('pack'), 128)
         || !boundedLabel(field('name'), 128) || !boundedLabel(field('release'), 32)
         || !boundedLabel(field('format'), 24) || !ORIENTATIONS.has(field('orientation'))
-        || !MODES.has(field('mode'))) throw memoryError('corrupt');
+        || !MODES.has(field('mode')) || (['destructive', 'grading'].includes(field('mode')) && !hasGradingOptions)) {
+        throw memoryError('corrupt');
+    }
 
     const originDescriptors = ownPlainData(field('origin'), ORIGIN_KEYS);
     const origin = {};
@@ -73,6 +87,17 @@ export function validateSchematicOperationRecord(value) {
 
     const record = {};
     for (const key of RECORD_KEYS) record[key] = key === 'origin' ? Object.freeze(origin) : field(key);
+    if (hasGradingOptions) {
+        const gradingDescriptors = ownPlainData(field('gradingOptions'), GRADING_OPTION_KEYS);
+        const gradingOptions = {};
+        for (const key of GRADING_OPTION_KEYS) {
+            const value = gradingDescriptors[key].value;
+            const valid = Number.isSafeInteger(value) && (key === 'gradingMaxCut' || key === 'gradingMaxFill' ? value >= 0 : value > 0);
+            if (!valid) throw memoryError('corrupt');
+            gradingOptions[key] = value;
+        }
+        record.gradingOptions = Object.freeze(gradingOptions);
+    }
     const encoded = JSON.stringify(record);
     if (Buffer.byteLength(encoded, 'utf8') > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
     return Object.freeze(record);

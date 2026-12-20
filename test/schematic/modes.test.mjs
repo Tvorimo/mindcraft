@@ -308,7 +308,7 @@ test('balanced relocation reports the selected obstruction position for consent'
     assert.equal(f.world.get('1,64,0').name, 'chest');
 });
 
-test('raise dispatch fails closed before inspection or mutation until its planner exists', async () => {
+test('raise dispatch fails closed before inspection or mutation until its planner exists', () => {
     const f = fixture(['stone']);
 
     assert.throws(() => executeSchematic(f.bot, f.schematic, {
@@ -321,18 +321,26 @@ test('raise dispatch fails closed before inspection or mutation until its planne
     assert.deepEqual(f.cleanupReasons, []);
 });
 
-test('destructive and grading dispatch fail before any inspection or mutation until their owner slices enable them', () => {
-    for (const [mode, code] of [['destructive', 'SCHEMATIC_DESTRUCTIVE_NOT_ENABLED'],
-        ['grading', 'SCHEMATIC_GRADING_NOT_ENABLED']]) {
-        const f = fixture(['stone']);
-        assert.throws(() => executeSchematic(f.bot, f.schematic, {
-            ...f.common, config: {}, placementOptions: { mode }, clearSite: true,
-        }), (error) => error.code === code && /not enabled yet/i.test(error.message));
-        assert.deepEqual(f.reads, []);
-        assert.deepEqual(f.digs, []);
-        assert.deepEqual(f.placed, []);
-        assert.deepEqual(f.cleanupReasons, []);
-    }
+test('destructive dispatch is enabled while grading remains fail-closed until its owner slice', async () => {
+    const destructive = fixture(['stone']);
+    destructive.bot.entity.position = { x: 50, y: 70, z: 50 };
+    destructive.world.set('50,69,50', block('stone'));
+    const result = await executeSchematic(destructive.bot, destructive.schematic, {
+        ...destructive.common, config: {}, placementOptions: { mode: 'destructive' },
+        validateDigTool: () => true,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(result.mode, 'destructive');
+    assert.deepEqual(destructive.placed, [0]);
+
+    const grading = fixture(['stone']);
+    assert.throws(() => executeSchematic(grading.bot, grading.schematic, {
+        ...grading.common, config: {}, placementOptions: { mode: 'grading' }, clearSite: true,
+    }), (error) => error.code === 'SCHEMATIC_GRADING_NOT_ENABLED' && /not enabled yet/i.test(error.message));
+    assert.deepEqual(grading.reads, []);
+    assert.deepEqual(grading.digs, []);
+    assert.deepEqual(grading.placed, []);
+    assert.deepEqual(grading.cleanupReasons, []);
 });
 
 test('new site classifiers keep destructive and grading permissions separate and fail closed on hazards', () => {

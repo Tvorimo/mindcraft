@@ -18,12 +18,13 @@ const registry = {
 function block(name) {
     const definition = definitions[name];
     if (!definition) return null;
-    return { name, stateId: definition.stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+    return { name, stateId: definition.stateId, diggable: true, hardness: 1, boundingBox: name === 'air' ? 'empty' : 'block',
         getProperties: () => ({}) };
 }
 
 function fixture(count = 2, initial = 'air') {
     const world = new Map();
+    const reads = [];
     const bot = new EventEmitter();
     bot.world = {};
     bot.game = { dimension: 'overworld' };
@@ -35,7 +36,7 @@ function fixture(count = 2, initial = 'air') {
     bot.interrupt_code = false;
     bot.pathfinder = { setGoal() {} };
     bot.stopDigging = () => {};
-    bot.blockAt = (position) => world.get(key(position)) ?? block(initial);
+    bot.blockAt = (position) => { reads.push(key(position)); return world.get(key(position)) ?? block(initial); };
     const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 }, size: { x: count, y: 1, z: 1 },
         cells: Array.from({ length: count }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
             name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
@@ -48,7 +49,7 @@ function fixture(count = 2, initial = 'air') {
     const cleanup = async ({ reason }) => { cleanupReasons.push(reason); };
     const common = { Vec3Class: Vec3, planOptions: { radius: 0, threshold: 9 }, placeCell, cleanup,
         now: () => 0, yieldControl: async () => {} };
-    return { bot, schematic, world, placed, cleanupReasons, common };
+    return { bot, schematic, world, reads, placed, cleanupReasons, common };
 }
 
 test('eligible interruption cleans first and resumes the same source/site with retained completed work', async () => {
@@ -330,4 +331,45 @@ test('stop failures during pending cleanup remain reported', async () => {
     cancelSchematicExecution(f.bot);
     releaseCleanup();
     await assert.rejects(running, (error) => error instanceof AggregateError && error.errors.includes(stopFailure));
+});
+
+test('destructive interruption records verified edits but requires a fresh preflight to continue', async () => {
+    const f = fixture(2, 'air');
+    f.bot.entity.position = { x: 10.5, y: 64, z: 10.5 };
+    f.world.set('10,63,10', block('stone'));
+    f.world.set('0,64,0', block('stone'));
+    let handle;
+    let readsBeforeRetry;
+    const destructive = {
+        ...f.common,
+        destructiveIntent: true,
+        validateDigTool: () => true,
+        digObstruction: ({ bot, position }) => {
+            f.world.set(key(position), block('air'));
+            bot.interrupt_code = true;
+        },
+        cleanup: ({ recovery }) => { handle = recovery; },
+        isTemporaryInterruption: () => true,
+    };
+    const interrupted = await executeSchematic(f.bot, f.schematic, { ...destructive, placementOptions: { mode: 'destructive' } });
+    assert.equal(interrupted.status, 'interrupted');
+    assert.equal(interrupted.recovery, null);
+    assert.deepEqual(interrupted.editSummary, { completed: 1, uncertain: 0 });
+    const journal = describeSchematicRecovery(handle).journal;
+    assert.equal(journal.length, 1);
+    assert.equal(journal[0].kind, 'dig');
+    assert.equal(journal[0].outcome, 'completed');
+    assert.deepEqual(journal[0].position, { x: 0, y: 64, z: 0 });
+
+    f.bot.interrupt_code = false;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...destructive, placementOptions: { mode: 'destructive' },
+        recovery: handle }), { code: 'SCHEMATIC_RECOVERY_INVALID' });
+    readsBeforeRetry = f.reads.length;
+    const resumed = await executeSchematic(f.bot, f.schematic, { ...f.common, destructiveIntent: true,
+        validateDigTool: () => true, digObstruction: ({ position }) => f.world.set(key(position), block('air')),
+        placeCell: ({ cell }) => { f.world.set(key(cell.position), block(cell.name)); },
+        placementOptions: { mode: 'destructive' } });
+    assert.equal(resumed.status, 'completed');
+    assert.ok(f.reads.length > readsBeforeRetry, 'continuation starts with a fresh complete-volume preflight');
+    assert.deepEqual([f.world.get('0,64,0').name, f.world.get('1,64,0').name], ['stone', 'stone']);
 });

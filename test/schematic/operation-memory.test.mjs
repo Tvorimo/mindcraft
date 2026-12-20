@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
     createSchematicOperationMemory,
     SCHEMATIC_OPERATION_MEMORY_MAX_BYTES,
+    validateSchematicOperationRecord,
 } from '../../src/agent/library/schematic/operation-memory.js';
 
 const record = Object.freeze({
@@ -43,6 +44,29 @@ test('explicit restart read returns the compact record and never runs it', async
     ]);
     const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     assert.deepEqual((await restarted.read()).record, record);
+});
+
+test('destructive and grading summaries retain only bounded normalized options', async (t) => {
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    for (const mode of ['destructive', 'grading']) {
+        const summarized = validateSchematicOperationRecord({ ...record, mode,
+            gradingOptions: { gradingMaxCut: 0, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128 },
+        });
+        assert.equal(summarized.mode, mode);
+        assert.deepEqual(summarized.gradingOptions,
+            { gradingMaxCut: 0, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128 });
+        const identity = memory.beginOperation();
+        assert.equal(await memory.update(identity, summarized), true);
+        assert.deepEqual((await memory.read()).record, summarized);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8'));
+        assert.deepEqual(Object.keys(persisted).sort(), [...Object.keys(record), 'gradingOptions'].sort());
+        assert.equal(Object.hasOwn(persisted, 'completedWork'), false);
+        assert.equal(Object.hasOwn(persisted, 'consent'), false);
+    }
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'destructive',
+        gradingOptions: { gradingMaxCut: -1, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128 },
+    }), { kind: 'corrupt' });
 });
 
 test('independent instances reread the latest shared record without reviving a stale generation', async (t) => {

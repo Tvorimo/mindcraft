@@ -115,7 +115,7 @@ export function createSchematicRecovery({ bot, sourceIdentity, candidate, identi
         handle, bot, sourceIdentity, candidate, identity,
         origin: selectedSchematicPosition(candidate.site.plan.origin, candidate),
         world: identity.world, dimension: identity.dimension,
-        options: snapshotSchematicRecoveryOptions(options), completed: new Set(), eligible: false,
+        options: snapshotSchematicRecoveryOptions(options), completed: new Set(), journal: [], eligible: false,
         invalidated: false, invalidationReason: null, listeners: [], lifecycleTracked: false,
     };
     records.set(handle, record);
@@ -145,6 +145,44 @@ export function addCompletedSchematicWork(handle, index) {
     record.completed.add(index);
 }
 
+/** Record a bounded edit as uncertain before adapter dispatch. */
+export function recordSchematicEdit(handle, { position, kind, expectedBefore, expectedAfter }) {
+    const record = getSchematicRecoveryRecord(handle);
+    const plan = record?.candidate?.site?.plan;
+    if (!record || record.invalidated || !plan || !['dig', 'place'].includes(kind) ||
+        !position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis])) ||
+        !plan.cells.some((cell) => cell.position.x === position.x && cell.position.y === position.y && cell.position.z === position.z) ||
+        !expectedBefore || typeof expectedBefore !== 'object' || !expectedAfter || typeof expectedAfter !== 'object' ||
+        record.journal.length >= plan.cells.length * 2) {
+        throw recoveryError('SCHEMATIC_RECOVERY_INVALID', 'Cannot journal an edit outside the accepted schematic plan');
+    }
+    const entry = Object.freeze({ position: Object.freeze({ x: position.x, y: position.y, z: position.z }), kind,
+        expectedBefore, expectedAfter, outcome: 'uncertain' });
+    record.journal.push(entry);
+    return record.journal.length - 1;
+}
+
+/** Mark a journal entry complete only when the caller supplies its verified world snapshot. */
+export function completeSchematicEdit(handle, index, observed) {
+    const record = getSchematicRecoveryRecord(handle);
+    const entry = record?.journal[index];
+    if (!record || record.invalidated || !entry || entry.outcome !== 'uncertain' || !observed ||
+        typeof observed.name !== 'string' || !Number.isSafeInteger(observed.stateId) ||
+        !observed.properties || typeof observed.properties !== 'object') {
+        throw recoveryError('SCHEMATIC_RECOVERY_INVALID', 'Cannot complete an unverified or invalid schematic edit');
+    }
+    const expected = entry.expectedAfter;
+    const sameProperties = expected.properties && observed.properties &&
+        Object.keys(expected.properties).length === Object.keys(observed.properties).length &&
+        Object.keys(expected.properties).every((key) => Object.hasOwn(observed.properties, key) &&
+            typeof expected.properties[key] === typeof observed.properties[key] && expected.properties[key] === observed.properties[key]);
+    const matches = expected.kind === 'air' ? ['air', 'cave_air', 'void_air'].includes(observed.name) :
+        expected.kind === 'cell' && observed.name === expected.name && observed.stateId === expected.stateId &&
+            sameProperties;
+    if (!matches) throw recoveryError('SCHEMATIC_EDIT_UNCERTAIN', 'Schematic edit postcondition does not match its journal expectation');
+    record.journal[index] = Object.freeze({ ...entry, expectedAfter: observed, outcome: 'completed' });
+}
+
 export function invalidateSchematicRecovery(handle, reason = 'cancelled') {
     invalidateRecord(getSchematicRecoveryRecord(handle), reason);
 }
@@ -167,6 +205,7 @@ export function describeSchematicRecovery(handle) {
     return Object.freeze({ sourceIdentity: record.sourceIdentity, origin: record.origin,
         world: record.world, dimension: record.dimension, options: record.options,
         completedWork: Object.freeze([...record.completed].sort((a, b) => a - b)),
+        journal: Object.freeze(record.journal.map((entry) => Object.freeze({ ...entry }))),
         eligible: record.eligible, invalidated: record.invalidated,
         invalidationReason: record.invalidationReason });
 }
