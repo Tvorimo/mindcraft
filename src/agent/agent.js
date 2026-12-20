@@ -6,9 +6,10 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
-import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
+import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { cancelSchematicBuild } from './commands/actions.js';
+import { parseSchematicRequest } from './commands/schematic-request.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -334,6 +335,20 @@ export class Agent {
         const from_other_bot = serverProxy.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const schematicRequest = parseSchematicRequest(message, {
+                botName: this.name,
+                knownBotNames: (serverProxy.getAgents?.() ?? []).map((agent) => agent.name),
+            });
+            if (schematicRequest.kind === 'other-bot') return false;
+            if (schematicRequest.kind === 'error') {
+                this.routeResponse(source, schematicRequest.message);
+                return false;
+            }
+            if (schematicRequest.kind === 'request') {
+                await this.runUserCommand(source, buildCommand(schematicRequest.commandName, schematicRequest.params), message);
+                return true;
+            }
+
             const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
