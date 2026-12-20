@@ -814,13 +814,13 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Build one exact compiled schematic from SCHEMATICS_DIR at the bot position or an explicit finite coordinate triple. Select delicate, raise, or balanced mode and north/east/south/west orientation; all placement and search settings inherit from local configuration unless named here.',
+        description: 'Build one exact compiled schematic from SCHEMATICS_DIR at the bot position or an explicit finite coordinate triple. Select delicate, raise, balanced, grading, or explicitly authorized destructive mode and north/east/south/west orientation; grading budgets and other placement settings inherit from local configuration unless named here.',
         params: {
             'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
             'name': { type: 'string', description: 'Exact schematic directory name shown by listSchematics.' },
             'format': { type: 'string', description: 'Optional exact format (sponge or mcedit) when the catalogue has an ambiguous variant.', optional: true },
             'clearSite': { type: 'boolean', description: 'Authorize clearing the reviewed plant allowlist for this build only; does not prove natural provenance.', optional: true, default: false },
-            'mode': { type: 'string', description: 'Optional placement mode: delicate, raise, or balanced.', optional: true },
+            'mode': { type: 'string', description: 'Optional placement mode: delicate, raise, balanced, grading, or destructive. Destructive explicitly authorizes this build only; balanced clearing remains limited to reviewed vegetation.', optional: true },
             'orientation': { type: 'string', description: 'Optional cardinal orientation: north, east, south, or west.', optional: true },
             'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
             'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
@@ -832,12 +832,20 @@ export const actionsList = [
             'step': { type: 'int', description: 'Balanced sampling step, 1–16.', optional: true },
             'selection': { type: 'string', description: 'Balanced candidate selection policy: first_valid or exhaustive.', optional: true },
             'bisectDepth': { type: 'int', description: 'Balanced bisection depth, 0–3.', optional: true },
+            'gradingMaxCut': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Grading maximum cut depth in blocks; zero disables cutting.', optional: true },
+            'gradingMaxFill': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Grading maximum fill depth in blocks; zero disables filling.', optional: true },
+            'gradingMaxReads': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Grading maximum unique preflight cells to read.', optional: true },
+            'gradingMaxEdits': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Grading maximum cut/fill edits.', optional: true },
         },
         perform: runAsAction(async (agent, pack, name, format, clearSite = false, mode, orientation, x, y, z,
-            continuationPolicy, radius, threshold, strategy, step, selection, bisectDepth) => {
+            continuationPolicy, radius, threshold, strategy, step, selection, bisectDepth,
+            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits) => {
             let build;
             try {
-                const placementOptions = { mode, continuationPolicy, radius, threshold, strategy, step, selection, bisectDepth };
+                const placementOptions = {
+                    mode, continuationPolicy, radius, threshold, strategy, step, selection, bisectDepth,
+                    gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits,
+                };
                 const coordinates = [x, y, z];
                 resolveSchematicPlacementOptions(placementOptions);
                 build = await prepareSchematicBuild(agent, pack, name, format, clearSite, {

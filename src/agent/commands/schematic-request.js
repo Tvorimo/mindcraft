@@ -3,10 +3,12 @@ const ADDRESS = /^([^,\r\n]{1,64}),\s*(.*)$/s;
 const ACTION_START = /^(?:build|continue)(?:\b|$)/i;
 const FORBIDDEN_PUNCTUATION = new Set(['"', "'", '`', '(', ')', '{', '}', '[', ']', ';', '|', '&', '<', '>', '\\']);
 const SEGMENT = /^[\p{L}\p{N}_.-]+$/u;
-const MODES = new Set(['delicate', 'raise', 'balanced']);
+const MODES = new Set(['delicate', 'raise', 'balanced', 'grading', 'destructive']);
 const DIRECTIONS = new Set(['north', 'east', 'south', 'west']);
 const BALANCED_OPTIONS = new Set(['radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']);
-const ASSIGNMENT_KEYS = new Set([...BALANCED_OPTIONS, 'x', 'y', 'z']);
+const GRADING_OPTIONS = new Set(['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits']);
+const INTEGER_OPTIONS = new Set(['radius', 'threshold', 'step', 'bisectDepth', ...GRADING_OPTIONS]);
+const ASSIGNMENT_KEYS = new Set([...BALANCED_OPTIONS, ...GRADING_OPTIONS, 'x', 'y', 'z']);
 
 const error = (message) => ({ kind: 'error', message: `Schematic request refused: ${message}` });
 const isControlCharacter = (character) => {
@@ -47,9 +49,11 @@ function parseAssignments(tokens, params) {
             const value = Number(rawValue);
             if (!Number.isFinite(value)) return error(`coordinate '${key}' must be a finite number.`);
             params[key] = value;
-        } else if (['radius', 'threshold', 'step', 'bisectDepth'].includes(key)) {
+        } else if (INTEGER_OPTIONS.has(key)) {
             if (!/^\d+$/.test(rawValue)) return error(`option '${key}' must be a whole number.`);
-            params[key] = Number(rawValue);
+            const value = Number(rawValue);
+            if (!Number.isSafeInteger(value)) return error(`option '${key}' must be a safe whole number.`);
+            params[key] = value;
         } else if (key === 'strategy') {
             if (!['all', 'stepped', 'bisect'].includes(rawValue)) return error(`strategy must be all, stepped, or bisect.`);
             params[key] = rawValue;
@@ -111,6 +115,9 @@ function parseBuild(tokens, { bang, natural }) {
     if (parsedAssignments.kind === 'error') return parsedAssignments;
     if ([...parsedAssignments.seen].some((key) => BALANCED_OPTIONS.has(key)) && params.mode !== 'balanced') {
         return error('balanced search assignments require the balanced mode option.');
+    }
+    if ([...parsedAssignments.seen].some((key) => GRADING_OPTIONS.has(key)) && params.mode !== 'grading') {
+        return error('grading budget assignments require the grading mode option.');
     }
     const coordinateCount = ['x', 'y', 'z'].filter((key) => parsedAssignments.seen.has(key)).length;
     if (coordinateCount !== 0 && coordinateCount !== 3) return error('coordinates x, y, and z must be supplied together.');

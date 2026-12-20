@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Agent } from '../../src/agent/agent.js';
 import { buildCommand, parseCommandBlock } from '../../src/agent/commands/index.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
+import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 
 const parse = (message, options = { botName: 'Andy', knownBotNames: ['Alex'] }) =>
@@ -49,6 +50,83 @@ test('named advanced assignments are accepted while duplicates and malformed tai
         '!buildSchematic pack1 04_pagoda balanced facing east',
     ]) {
         assert.equal(parse(malformed).kind, 'error', malformed);
+    }
+});
+
+test('grading budgets normalize identically through addressed chat, shorthand, and LLM command options', () => {
+    const addressed = parse('Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64');
+    const concise = parse('!buildSchematic pack1 04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64');
+    const llm = parseCommandBlock('```json\n{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"grading","gradingMaxCut":1,"gradingMaxFill":2,"gradingMaxReads":3000,"gradingMaxEdits":64}}\n```');
+    const expected = {
+        pack: 'pack1', name: '04_pagoda', mode: 'grading',
+        gradingMaxCut: 1, gradingMaxFill: 2, gradingMaxReads: 3000, gradingMaxEdits: 64,
+    };
+
+    for (const request of [addressed, concise, llm]) {
+        assert.ok(request.kind === 'request' || request.kind === undefined);
+        assert.deepEqual(request.params, expected);
+        const command = buildCommand(request.commandName ?? '!buildSchematic', request.params);
+        assert.equal(command.error, undefined);
+        assert.deepEqual(command.params, expected);
+    }
+    const settings = {
+        schematic_placement_mode: 'balanced',
+        schematic_grading_max_cut: 4,
+        schematic_grading_max_fill: 3,
+        schematic_grading_max_reads: 5000,
+        schematic_grading_max_edits: 96,
+    };
+    const limits = (options, config) => {
+        const resolved = resolveSchematicPlacementOptions(options, config);
+        return {
+            mode: resolved.mode,
+            gradingMaxCut: resolved.gradingMaxCut,
+            gradingMaxFill: resolved.gradingMaxFill,
+            gradingMaxReads: resolved.gradingMaxReads,
+            gradingMaxEdits: resolved.gradingMaxEdits,
+        };
+    };
+    const explicit = { mode: 'grading', gradingMaxCut: 1, gradingMaxFill: 2, gradingMaxReads: 3000, gradingMaxEdits: 64 };
+    for (const request of [addressed, concise, llm]) assert.deepEqual(limits(request.params, settings), explicit);
+    assert.deepEqual(limits({ mode: 'grading' }, settings), {
+        mode: 'grading', gradingMaxCut: 4, gradingMaxFill: 3, gradingMaxReads: 5000, gradingMaxEdits: 96,
+    });
+    assert.deepEqual(limits({ mode: 'grading' }, {}), {
+        mode: 'grading', gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128,
+    });
+});
+
+test('destructive intent is separate from balanced vegetation clearing and malformed grading budgets fail closed', () => {
+    const destructiveRequests = [
+        parse('Andy, build pack1/04_pagoda destructive'),
+        parse('!buildSchematic pack1 04_pagoda destructive'),
+        parseCommandBlock('```json\n{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"destructive"}}\n```'),
+    ];
+    for (const request of destructiveRequests) {
+        const command = buildCommand(request.commandName ?? '!buildSchematic', request.params);
+        assert.equal(command.error, undefined);
+        assert.equal(command.params.mode, 'destructive');
+        assert.equal(resolveSchematicPlacementOptions(command.params).allowsDestructiveClassification, true);
+    }
+
+    const clearing = buildCommand('buildSchematic', { pack: 'pack1', name: '04_pagoda', mode: 'balanced', clearSite: true });
+    assert.equal(clearing.error, undefined);
+    assert.equal(clearing.params.clearSite, true);
+    assert.equal(resolveSchematicPlacementOptions(clearing.params).allowsDestructiveClassification, false);
+    assert.equal(resolveSchematicPlacementOptions(clearing.params).allowsReviewedVegetationClearing, true);
+
+    for (const malformed of [
+        'Andy, build pack1/04_pagoda gradingMaxCut=1',
+        'Andy, build pack1/04_pagoda balanced gradingMaxFill=1',
+        'Andy, build pack1/04_pagoda grading gradingMaxCut=-1',
+        'Andy, build pack1/04_pagoda grading gradingMaxFill=1.5',
+        'Andy, build pack1/04_pagoda grading gradingMaxReads=9007199254740992',
+        'Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxCut=2',
+        'Andy, build pack1/04_pagoda grading unknownBudget=1',
+    ]) assert.equal(parse(malformed).kind, 'error', malformed);
+
+    for (const [key, value] of [['gradingMaxCut', -1], ['gradingMaxFill', 1.5], ['gradingMaxReads', 0], ['gradingMaxEdits', 0]]) {
+        assert.ok(buildCommand('buildSchematic', { pack: 'pack1', name: '04_pagoda', mode: 'grading', [key]: value }).error, key);
     }
 });
 
@@ -108,15 +186,24 @@ test('chat ingress dispatches one normalized action and terminally refuses malfo
         pack: 'pack1', name: '04_pagoda', mode: 'balanced', orientation: 'east',
     });
 
+    assert.equal(await agent.handleMessage('player', 'Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64'), true);
+    assert.deepEqual(dispatches[1][1].params, {
+        pack: 'pack1', name: '04_pagoda', mode: 'grading',
+        gradingMaxCut: 1, gradingMaxFill: 2, gradingMaxReads: 3000, gradingMaxEdits: 64,
+    });
+
     assert.equal(await agent.handleMessage('player', '!buildSchematic pack1 04_pagoda balanced east trailing'), false);
-    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches.length, 2);
     assert.equal(responses.length, 1);
     assert.match(responses[0][1], /Schematic request refused/);
 
+    assert.equal(await agent.handleMessage('player', '!buildSchematic pack1 04_pagoda grading gradingMaxReads=0'), true);
+    assert.ok(dispatches[2][1].error, 'out-of-range grading budgets should be rejected by registered command metadata');
+
     const legacy = await agent.handleMessage('player', '!stop');
     assert.equal(legacy, true);
-    assert.equal(dispatches.length, 2);
-    assert.equal(dispatches[1][1].commandName, '!stop');
+    assert.equal(dispatches.length, 4);
+    assert.equal(dispatches[3][1].commandName, '!stop');
 });
 
 test('chat addressed to another known bot is not dispatched locally', async (t) => {

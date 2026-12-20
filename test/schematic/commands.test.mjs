@@ -380,6 +380,7 @@ test('registered schematic command metadata exposes the documented named options
     assert.deepEqual(build.params.map(({ name }) => name), [
         'pack', 'name', 'format', 'clearSite', 'mode', 'orientation', 'x', 'y', 'z',
         'continuationPolicy', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth',
+        'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits',
     ]);
     assert.deepEqual(preview.params.map(({ name }) => name), ['pack', 'name', 'format']);
     assert.deepEqual(continuation.params.map(({ name }) => name), ['continuationPolicy']);

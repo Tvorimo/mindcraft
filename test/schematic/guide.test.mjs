@@ -42,7 +42,7 @@ test('punctuation-free guide examples parse into registered named commands', asy
         : undefined;
     assert.ok(section, 'guide is missing the chat example section');
     const examples = [...section.matchAll(/^-\s+[^:]+:\s+`([^`]+)`\s*$/gm)].map((match) => match[1]);
-    assert.equal(examples.length, 5, 'all documented schematic player examples should be parser-covered');
+    assert.equal(examples.length, 7, 'all documented schematic player examples should be parser-covered');
 
     const specs = new Set(getCommandSpec().map(({ name, action }) => `${action ? '!' : ''}${name}`));
     for (const example of examples) {
@@ -63,19 +63,32 @@ test('punctuation-free guide examples parse into registered named commands', asy
     });
 });
 
-test('guide configuration covers the eight supported keys, defaults, and bounds', async () => {
+test('guide configuration covers the twelve supported keys, defaults, and bounds', async () => {
     const guide = await readRootFile('USER_GUIDE.md');
     const keys = [
         'schematic_placement_mode', 'schematic_continuation_policy', 'schematic_balanced_radius',
         'schematic_balanced_threshold', 'schematic_balanced_strategy', 'schematic_balanced_step',
         'schematic_balanced_policy', 'schematic_balanced_bisect_depth',
+        'schematic_grading_max_cut', 'schematic_grading_max_fill',
+        'schematic_grading_max_reads', 'schematic_grading_max_edits',
     ];
     for (const key of keys) assert.ok(guide.includes(`| \`${key}\` |`), `guide omits configuration row ${key}`);
     for (const documentedValue of [
-        '`delicate`', '`raise`', '`balanced`', '`destructive`', '`ask`', '`allow`', '`deny`', '`off`',
+        '`delicate`', '`raise`', '`balanced`', '`grading`', '`destructive`', '`ask`', '`allow`', '`deny`', '`off`',
         '`0`–`16`', '`1`–`4097`', '`stepped`', '`all`', '`bisect`', '`1`–`16`', '`first_valid`', '`exhaustive`', '`0`–`3`',
+        '`2`', '`4096`', '`128`', '`gradingMaxCut`', '`gradingMaxFill`', '`gradingMaxReads`', '`gradingMaxEdits`',
         'explicit named command option → local setting → built-in default',
     ]) assert.ok(guide.includes(documentedValue), `guide omits ${documentedValue}`);
+});
+
+test('guide explains bounded-mode safety, explicit demolition, recovery, and offline verification limits', async () => {
+    const guide = await readRootFile('USER_GUIDE.md');
+    for (const phrase of [
+        'explicit destructive intent', 'balanced vegetation consent never authorize demolition',
+        'rejects ambiguous/player-built terrain', 'budget overflow before the first edit',
+        'fresh preflight', 'uncertain work', 'do not certify live Minecraft physics',
+    ]) assert.ok(guide.toLowerCase().includes(phrase.toLowerCase()), `guide omits ${phrase}`);
+    assert.doesNotMatch(guide, /not yet enabled|destructive placement is not implemented|grading is also deferred/i);
 });
 
 test('guide distinguishes bisection level ordering from global candidate ordering', async () => {
