@@ -255,7 +255,20 @@ export class Agent {
     }
 
     /** Ask only the player whose current request started this build; the response is single-use. */
-    async requestSchematicClearConsent({ source, isCurrent }) {
+    requestSchematicClearConsent({ source, isCurrent }) {
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: 'The selected schematic site contains reviewed plant obstructions. Clear them for this build only? Reply yes or no within 30 seconds. Type allowlisting cannot prove natural provenance.' });
+    }
+
+    /** Ask once after read-only continuation analysis; the saved operation grants no placement approval. */
+    requestSchematicContinuationConsent({ source, isCurrent, record, firstMissingIndex, cellCount }) {
+        const detail = record ? `${record.pack}/${record.name}@${record.release} (${record.mode}, ${record.orientation})` : 'the remembered schematic';
+        const missing = firstMissingIndex === null ? 'already complete' : `first missing cell ${firstMissingIndex} of ${cellCount}`;
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: `Continue ${detail} at its remembered selected site (${missing})? Reply yes or no within 30 seconds. This is one-time consent; the site will be revalidated and no obstructions will be cleared.` });
+    }
+
+    async requestSchematicConsent({ source, isCurrent, message }) {
         const allowedSource = typeof source === 'string' && source.length > 0 && source !== this.name &&
             !serverProxy.isOtherAgent(source) &&
             (settings.only_chat_with.length === 0 || settings.only_chat_with.includes(source));
@@ -285,7 +298,7 @@ export class Agent {
                 if (!current || this.bot.interrupt_code) finish(false);
             }, 100);
             try {
-                this.bot.whisper(source, 'The selected schematic site contains reviewed plant obstructions. Clear them for this build only? Reply yes or no within 30 seconds. Type allowlisting cannot prove natural provenance.');
+                this.bot.whisper(source, message);
             } catch {
                 finish(false);
             }
@@ -394,7 +407,7 @@ export class Agent {
                 if (checkInterrupt()) break;
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
-                if (isAction(command.commandName) && command.commandName !== '!buildSchematic') {
+                if (isAction(command.commandName) && command.commandName !== '!buildSchematic' && command.commandName !== '!continueSchematic') {
                     cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
                 }
 
@@ -448,7 +461,7 @@ export class Agent {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             await this.history.add(source, message ?? command.params.prompt);
         }
-        if (isAction(command.commandName) && command.commandName !== '!buildSchematic') {
+        if (isAction(command.commandName) && command.commandName !== '!buildSchematic' && command.commandName !== '!continueSchematic') {
             cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
         }
         const previousSource = this._schematicCommandSource;

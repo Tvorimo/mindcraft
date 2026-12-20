@@ -6,6 +6,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -35,10 +36,12 @@ class TestVec3 extends Vec3 {
 function makeBot({ interruptFirstPlacement = false } = {}) {
     const air = { name: 'air', stateId: 0, states: [], schematicStates: [{ stateId: 0, properties: {} }] };
     const stone = { name: 'stone', stateId: 1, states: [], schematicStates: [{ stateId: 1, properties: {} }] };
-    const registry = { version: { dataVersion: 1234 }, blocksByName: { air, stone }, blocksByStateId: { 0: air, 1: stone } };
+    const shortGrass = { name: 'short_grass', stateId: 2, states: [], schematicStates: [{ stateId: 2, properties: {} }] };
+    const registry = { version: { dataVersion: 1234 }, blocksByName: { air, stone, short_grass: shortGrass },
+        blocksByStateId: { 0: air, 1: stone, 2: shortGrass } };
     const world = new Map();
     const key = (position) => `${position.x},${position.y},${position.z}`;
-    const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : 0, position,
+    const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : name === 'short_grass' ? 2 : 0, position,
         diggable: true, boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) });
     const bot = new EventEmitter();
     bot.world = {};
@@ -59,6 +62,7 @@ function makeBot({ interruptFirstPlacement = false } = {}) {
     bot.equip = async () => {};
     bot.lookAt = async () => {};
     bot.blockAt = (position) => world.get(key(position)) ?? makeBlock('air', new TestVec3(position.x, position.y, position.z));
+    bot.dig = async (block) => world.set(key(block.position), makeBlock('air', block.position));
     world.set('0,63,0', makeBlock('stone', new TestVec3(0, 63, 0)));
     let placements = 0;
     bot.placeBlock = async (support, face) => {
@@ -73,9 +77,14 @@ function makeBot({ interruptFirstPlacement = false } = {}) {
     return { bot, world, get placements() { return placements; } };
 }
 
-function fakeAgent(bot) {
-    return {
+function fakeAgent(bot, rootDir) {
+    const agent = {
         bot,
+        _schematicCommandSource: 'test-player',
+        schematicOperationMemory: createSchematicOperationMemory({ rootDir, warn: () => {} }),
+        consentPrompts: 0,
+        requestSchematicClearConsent() { this.consentPrompts++; return true; },
+        requestSchematicContinuationConsent() { this.consentPrompts++; return true; },
         actions: {
             async runAction(_label, action) {
                 bot.output ??= '';
@@ -87,6 +96,7 @@ function fakeAgent(bot) {
             },
         },
     };
+    return agent;
 }
 
 async function withCatalogue(t, callback, schematic = syntheticSchematic()) {
@@ -118,7 +128,7 @@ test('schematic commands list validated native declared dimensions without occup
         assert.ok(listed.includes(`${root}/synthetic-pack/test-hall/1.21.6.schem`));
         assert.match(listed, /synthetic-pack\/test-hall@1\.21\.6 \(sponge; 3x2x4;/);
         assert.doesNotMatch(listed, /occupied|bounds/i);
-        const missing = await executeCommand(fakeAgent(makeBot().bot), buildCommand('buildSchematic', { pack: 'absent', name: 'hall' }));
+        const missing = await executeCommand(fakeAgent(makeBot().bot, root), buildCommand('buildSchematic', { pack: 'absent', name: 'hall' }));
         assert.match(missing, /Schematic build failed: schematic variant unavailable: absent\/hall@1\.21\.6/);
     }, syntheticSchematic({ width: 3, height: 2, depth: 4, airMargins: true }));
 });
@@ -131,9 +141,9 @@ test('schematic listing rejects malformed native dimensions instead of displayin
 });
 
 test('catalogue-to-build command resumes only eligible recovery on the original synthetic source', async (t) => {
-    await withCatalogue(t, async () => {
+    await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot({ interruptFirstPlacement: true });
-        const agent = fakeAgent(fixture.bot);
+        const agent = fakeAgent(fixture.bot, root);
         const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall' });
         assert.equal(command.error, undefined);
 
@@ -150,9 +160,9 @@ test('catalogue-to-build command resumes only eligible recovery on the original 
 });
 
 test('explicit cancellation drops pending recovery instead of reviving it on a repeated command', async (t) => {
-    await withCatalogue(t, async ({ filePath }) => {
+    await withCatalogue(t, async ({ filePath, root }) => {
         const fixture = makeBot({ interruptFirstPlacement: true });
-        const agent = fakeAgent(fixture.bot);
+        const agent = fakeAgent(fixture.bot, root);
         agent.self_prompter = { isActive: () => false };
         agent.clearBotLogs = () => { fixture.bot.output = ''; };
         agent.actions.stop = async () => {};
@@ -169,5 +179,60 @@ test('explicit cancellation drops pending recovery instead of reviving it on a r
         const rejected = await executeCommand(agent, command);
         assert.match(rejected, /Schematic build failed: .*NBT/i);
         assert.equal(fixture.placements, 1);
+    });
+});
+
+test('build action exposes named placement metadata and remembers the validated selected minimum', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        fixture.world.set('4,63,-2', { name: 'stone', stateId: 1, position: new TestVec3(4, 63, -2),
+            diggable: true, boundingBox: 'block', getProperties: () => ({}) });
+        const agent = fakeAgent(fixture.bot, root);
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall',
+            orientation: 'east', x: 4.9, y: 64.8, z: -1.2, mode: 'delicate' });
+        assert.equal(command.error, undefined);
+        await executeCommand(agent, command);
+
+        const { record } = await agent.schematicOperationMemory.read();
+        assert.deepEqual(record, {
+            schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6', format: 'sponge',
+            origin: { x: 4, y: 64, z: -2 }, orientation: 'east', mode: 'delicate',
+        });
+        const build = getCommand('!buildSchematic');
+        assert.ok(['mode', 'orientation', 'x', 'y', 'z', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']
+            .every((name) => Object.hasOwn(build.params, name)));
+        assert.equal(getCommand('!continueSchematic')?.perform instanceof Function, true);
+        assert.match(await executeCommand(agent, buildCommand('!continueSchematic', { continuationPolicy: 'off' })), /refused by off policy/);
+        const partial = buildCommand('!buildSchematic', { pack: 'p', name: 'n', x: 1 });
+        assert.match(partial.error, /requires all coordinate parameters together/);
+        assert.match(buildCommand('!buildSchematic', { pack: 'p', name: 'n', x: Infinity, y: 0, z: 0 }).error, /must be finite/);
+    });
+});
+
+test('explicit continue action uses remembered selection and asks once after read-only analysis', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        const agent = fakeAgent(fixture.bot, root);
+        const build = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall' });
+        await executeCommand(agent, build);
+        fixture.world.delete('0,64,0');
+
+        const continued = await executeCommand(agent, buildCommand('!continueSchematic'));
+        assert.match(continued, /continuation completed for synthetic-pack\/test-hall@1\.21\.6/);
+        assert.equal(agent.consentPrompts, 1);
+        assert.equal(fixture.placements, 2);
+    });
+});
+
+test('effective balanced build mode clears reviewed vegetation without a redundant prompt', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        fixture.world.set('0,64,0', { name: 'short_grass', stateId: 2, position: new TestVec3(0, 64, 0),
+            diggable: true, boundingBox: 'block', getProperties: () => ({}) });
+        const agent = fakeAgent(fixture.bot, root);
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall', mode: 'balanced', radius: 0 });
+        await executeCommand(agent, command);
+        assert.equal(agent.consentPrompts, 0);
+        assert.equal(fixture.world.get('0,64,0').name, 'stone');
     });
 });

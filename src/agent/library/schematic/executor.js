@@ -102,6 +102,7 @@ async function executeSchematicMode(bot, schematic, {
     isTemporaryInterruption = () => false,
     continuationCandidate = null,
     validateContinuationSupport = null,
+    onSiteSelected = null,
     now,
     yieldControl,
     maxWorldReads,
@@ -118,6 +119,7 @@ async function executeSchematicMode(bot, schematic, {
     if (typeof settle !== 'function' || typeof cleanup !== 'function' || typeof stop !== 'function' ||
         (plan !== null && typeof plan !== 'function') ||
         (validateContinuationSupport !== null && typeof validateContinuationSupport !== 'function') ||
+        (onSiteSelected !== null && typeof onSiteSelected !== 'function') ||
         typeof isInterrupted !== 'function' || typeof isTemporaryInterruption !== 'function') {
         throw new TypeError('execution lifecycle callbacks must be functions');
     }
@@ -307,6 +309,11 @@ async function executeSchematicMode(bot, schematic, {
             candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: afterConsent.snapshots }) });
         } else {
             candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site, snapshots: fresh.snapshots }) });
+        }
+        if (onSiteSelected && !recovery && !continuationCandidate) {
+            check();
+            await onSiteSelected(Object.freeze({ candidate, mode, origin: selectedOrigin(candidate), options: record.options }));
+            check();
         }
         if (mode === 'raise') {
             for (const cell of candidate.site.foundation) {
