@@ -46,4 +46,4 @@ Delicate, balanced, and raise mode behavior, cardinal orientation, anchor/Offset
 
 ## Materials and continuation
 
-Material-preview details, remembered operations, continuation prompts, cancellation, and shared local-memory limitations will be added with their implementation and verification slices. No remembered operation runs automatically on startup.
+The runtime remembers only one compact latest operation per checkout in ignored `tmp/last_schematic_op.json`: pack, schematic name, exact release and format, selected grid-minimum origin, cardinal orientation, and placement mode. It is local shared memory, not per-bot history; bots using the same checkout can replace the same latest record. Missing, corrupt, unsafe, or unwritable memory disables continuation with a warning but does not disable ordinary new builds. No remembered operation runs automatically on startup, and the record contains no approval, progress, source snapshot, world identity, or ownership proof, so an explicit continuation must reload current content and validate the selected world afresh.
