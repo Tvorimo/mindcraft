@@ -338,3 +338,53 @@ This work is published in the paper [Collaborating Action by Action: A Multi-age
 Thanks to everyone who has submitted issues on and off Github, made suggestions, and generally helped make this a better project.
 
 ![Contributors](https://contrib.rocks/image?repo=mindcraft-bots/mindcraft)
+
+## Three-Repository Build & Setup Workflow
+
+The three checkouts are siblings under one parent: `mindcraft-blueprints` owns
+source voxel JSON, manifests, and provenance; `mindcraft-schems` owns source
+transformation; and the runtime consumes compiled packs. Blueprint validation
+is source-only and writes no compiled files. The compiler demonstration below
+uses only its tracked CC0 synthetic example; it is not a production blueprint.
+
+Prerequisites: GNU Make; Python 3.10+ with its standard library for blueprint
+validation and compiler tests; and Node.js 22/npm on Linux with readable
+`/proc/self/fd` for runtime operations. Install runtime dependencies from the
+runtime root with `npm install`. The offline checks below need no Minecraft
+server, bot startup, model, or API key. Run the following from any of the three
+repository roots; each `cd ../...` selects a sibling checkout:
+
+```sh
+cd ../mindcraft-blueprints && make validate
+cd ../mindcraft-schems && make test
+cd ../mindcraft-schems && make compile PACKS_DIR=examples/workflow TARGET_VERSIONS=fixture_gamma SOURCE_VERSION=fixture_alpha OUT_DIR=../mindcraft-pr001-runtime/schematics/packs
+cd ../mindcraft-pr001-runtime && npm install
+cd ../mindcraft-pr001-runtime && npm run test:schematic && npm run test:ownership
+```
+
+The tracked example declares source version `fixture_alpha` and compiles to
+`fixture_gamma` (synthetic DataVersion `1003`); its direct-output filename is
+`workflow-smoke__blueprints%2Fsmoke__fixture_gamma.schem`. From the compiler
+root, `OUT_DIR=../mindcraft-pr001-runtime/schematics/packs` publishes directly
+to the runtime's default `schematics/packs` directory. This verifies offline
+publication only: the blueprint catalog records a real release/DataVersion for
+which compiler mappings are not supported. Do not relabel this synthetic output
+as real-release content or treat it as live-runtime compatible. Real use needs
+explicit, validated compiler mappings and matching runtime registry metadata.
+
+Compilation refuses to overwrite an existing file. Before cleanup, verify that
+the exact output belongs to this example; remove only that file, never the pack
+directory or other packs. From the runtime root, the demo-owned output is:
+
+```sh
+rm -- schematics/packs/workflow-smoke__blueprints%2Fsmoke__fixture_gamma.schem
+```
+
+Generated descendants of `schematics/packs` are ignored while the tracked
+`.gitkeep` remains available. Check-ignore should accept the generated file and
+not the placeholder. Runtime content defaults to `schematics/packs`; an explicit
+`SCHEMATICS_DIR` environment override takes precedence over `schematics_dir` in
+`settings.js`, and the former `tmp/schematics` location is available only when
+explicitly selected. `make test-schematic` is narrower (configuration tests
+only); use the full `npm run test:schematic && npm run test:ownership` gates
+shown above. These deterministic offline gates do not certify live placement.

@@ -122,3 +122,21 @@ test('generated default packs are ignored while the tracked placeholder remains 
     });
     assert.equal(placeholder.status, 1, 'the placeholder must not be ignored');
 });
+
+test('README publishes the complete three-repository build and setup workflow', async () => {
+    const readme = await readRootFile('README.md');
+    const heading = '## Three-Repository Build & Setup Workflow';
+    assert.equal(readme.split(heading).length - 1, 1, 'README must have one shared workflow heading');
+    const workflow = readme.slice(readme.indexOf(heading) + heading.length);
+    for (const required of [
+        'mindcraft-blueprints', 'mindcraft-schems', 'make validate', 'make test',
+        'PACKS_DIR=examples/workflow', 'TARGET_VERSIONS=fixture_gamma',
+        'SOURCE_VERSION=fixture_alpha', 'OUT_DIR=../mindcraft-pr001-runtime/schematics/packs',
+        'workflow-smoke__blueprints%2Fsmoke__fixture_gamma.schem',
+        'synthetic DataVersion `1003`', 'npm install',
+        'SCHEMATICS_DIR', '`schematics_dir`',
+        'npm run test:schematic && npm run test:ownership',
+        '`make test-schematic` is narrower', 'refuses to overwrite',
+        'Do not relabel this synthetic output',
+    ]) assert.ok(workflow.includes(required), `three-repository workflow omits ${required}`);
+});
