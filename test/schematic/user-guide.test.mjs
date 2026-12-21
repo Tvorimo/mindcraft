@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getCommandSpec, buildCommand } from '../../src/agent/commands/index.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
+import settingsConfig from '../../settings.js';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readRootFile = (name) => fs.readFile(path.join(projectRoot, name), 'utf8');
@@ -123,16 +124,36 @@ test('guide distinguishes bisection level ordering from global candidate orderin
     assert.match(guide, /`all` and `stepped` candidates sort by squared distance, then X, then Z; `bisect` uses that order within each breadth-first level, not across levels\./);
 });
 
-test('settings schematic examples stay commented and use supported keys, modes, and budget units', async () => {
+test('settings has one complete inert schematic defaults reference block', async () => {
     const settings = await readRootFile('settings.js');
-    const exampleLines = settings.split('\n').filter((line) => /^\s*\/\/\s*"(schematics_dir|schematic_placement_mode|schematic_grading_max_(cut|fill|reads|edits))"/.test(line));
-    assert.equal(exampleLines.length, 6);
-    assert.ok(exampleLines.every((line) => /^\s*\/\/\s*"/.test(line)), 'schematic examples must remain comments');
-    assert.match(settings, /"schematic_placement_mode": "grading".*delicate, raise, balanced, grading, or destructive/);
-    assert.match(settings, /"schematic_grading_max_cut": 2.*blocks/);
-    assert.match(settings, /"schematic_grading_max_fill": 2.*blocks/);
-    assert.match(settings, /"schematic_grading_max_reads": 4096.*unique preflight-cell read budget/);
-    assert.match(settings, /"schematic_grading_max_edits": 128.*cut\/fill edit budget/);
+    const keysAndEntries = [
+        ['schematics_dir', '"schematics/packs"', 'compiled schematics directory; SCHEMATICS_DIR env var takes precedence'],
+        ['schematic_placement_mode', '"delicate"', 'delicate, raise, balanced, grading, or destructive'],
+        ['schematic_continuation_policy', '"ask"', 'ask, allow, deny, or off'],
+        ['schematic_balanced_radius', '4', 'integer from 0 to 16 blocks'],
+        ['schematic_balanced_threshold', '9', 'strict full-grid mismatch threshold, integer from 1 to 4097'],
+        ['schematic_balanced_strategy', '"stepped"', 'all, stepped, or bisect'],
+        ['schematic_balanced_step', '2', 'integer from 1 to 16 blocks'],
+        ['schematic_balanced_policy', '"first_valid"', 'first_valid or exhaustive'],
+        ['schematic_balanced_bisect_depth', '2', 'integer from 0 to 3'],
+        ['schematic_grading_max_cut', '2', 'nonnegative cut depth in blocks; zero disables cutting'],
+        ['schematic_grading_max_fill', '2', 'nonnegative fill depth in blocks; zero disables filling'],
+        ['schematic_grading_max_reads', '4096', 'positive unique preflight-cell read budget'],
+        ['schematic_grading_max_edits', '128', 'positive total cut/fill edit budget'],
+    ];
+    const heading = '// Schematic building defaults (uncomment only the values you want to override):';
+    const expectedBlock = [heading, ...keysAndEntries.map(([key, value, explanation]) =>
+        `// "${key}": ${value}, // ${explanation}`)].join('\n');
+
+    assert.equal(settings.split(heading).length - 1, 1, 'settings must have exactly one schematic reference heading');
+    assert.ok(settings.trimEnd().endsWith(expectedBlock), 'reference block must match all documented defaults and explanations in order at end of file');
+    const keysPattern = keysAndEntries.map(([key]) => key).join('|');
+    assert.doesNotMatch(settings, new RegExp(`^\\s*"(?:${keysPattern})"\\s*:`, 'm'), 'schematic settings must not be active properties');
+    for (const [key] of keysAndEntries) {
+        assert.equal(settings.split('\n').filter((line) => line.includes(`"${key}"`)).length, 1,
+            `${key} must appear exactly once in the commented reference`);
+        assert.equal(Object.hasOwn(settingsConfig, key), false, `${key} must not be an active exported setting`);
+    }
 });
 
 test('generated default packs are ignored while the tracked placeholder remains available', () => {

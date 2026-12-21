@@ -1,26 +1,5 @@
 const settings = {
     "minecraft_version": "auto", // or specific version like "1.21.6"
-    "schematics_dir": null, // optional compiled schematics directory; SCHEMATICS_DIR takes precedence
-    "schematic_placement_mode": "delicate", // delicate, raise, balanced, grading, or destructive
-    "schematic_continuation_policy": "ask", // ask, allow, deny, or off
-    "schematic_balanced_radius": 4, // integer from 0 to 16 blocks
-    "schematic_balanced_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
-    "schematic_balanced_strategy": "stepped", // all, stepped, or bisect
-    "schematic_balanced_step": 2, // integer from 1 to 16 blocks
-    "schematic_balanced_policy": "first_valid", // first_valid or exhaustive
-    "schematic_balanced_bisect_depth": 2, // integer from 0 to 3
-    "schematic_grading_max_cut": 2, // nonnegative cut depth in blocks; zero disables cutting
-    "schematic_grading_max_fill": 2, // nonnegative fill depth in blocks; zero disables filling
-    "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
-    "schematic_grading_max_edits": 128, // positive total cut/fill edit budget
-
-    // Optional schematic overrides (uncomment only the values you want to change):
-    // "schematics_dir": "schematics/packs", // relative paths are rooted at this repository; SCHEMATICS_DIR takes precedence
-    // "schematic_placement_mode": "grading", // delicate, raise, balanced, grading, or destructive
-    // "schematic_grading_max_cut": 2, // maximum cut depth in blocks; 0 disables cutting
-    // "schematic_grading_max_fill": 2, // maximum fill depth in blocks; 0 disables filling
-    // "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
-    // "schematic_grading_max_edits": 128, // positive cut/fill edit budget
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
     "port": 55916, // set to -1 to automatically scan for open ports
     "auth": "offline", // or "microsoft"
@@ -84,3 +63,18 @@ const settings = {
 };
 
 export default settings;
+
+// Schematic building defaults (uncomment only the values you want to override):
+// "schematics_dir": "schematics/packs", // compiled schematics directory; SCHEMATICS_DIR env var takes precedence
+// "schematic_placement_mode": "delicate", // delicate, raise, balanced, grading, or destructive
+// "schematic_continuation_policy": "ask", // ask, allow, deny, or off
+// "schematic_balanced_radius": 4, // integer from 0 to 16 blocks
+// "schematic_balanced_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
+// "schematic_balanced_strategy": "stepped", // all, stepped, or bisect
+// "schematic_balanced_step": 2, // integer from 1 to 16 blocks
+// "schematic_balanced_policy": "first_valid", // first_valid or exhaustive
+// "schematic_balanced_bisect_depth": 2, // integer from 0 to 3
+// "schematic_grading_max_cut": 2, // nonnegative cut depth in blocks; zero disables cutting
+// "schematic_grading_max_fill": 2, // nonnegative fill depth in blocks; zero disables filling
+// "schematic_grading_max_reads": 4096, // positive unique preflight-cell read budget
+// "schematic_grading_max_edits": 128, // positive total cut/fill edit budget

@@ -21,11 +21,10 @@ const SETTING_KEYS = [
     'schematic_grading_max_edits',
 ];
 
-test('all local settings exist and absent configuration resolves to the built-in defaults', () => {
-    assert.deepEqual(SETTING_KEYS.map((key) => settings[key]), [
-        'delicate', 'ask', 4, 9, 'stepped', 2, 'first_valid', 2, 2, 2, 4096, 128,
-    ]);
-    assert.deepEqual(resolveSchematicPlacementOptions({}, {}), {
+test('schematic settings are absent and the resolver uses built-in defaults', () => {
+    assert.ok(SETTING_KEYS.every((key) => !Object.hasOwn(settings, key)),
+        'schematic defaults should not be active properties in the distributed settings');
+    assert.deepEqual(resolveSchematicPlacementOptions(), {
         ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
         modeSource: 'default',
         sources: {
