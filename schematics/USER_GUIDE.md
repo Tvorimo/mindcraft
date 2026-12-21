@@ -137,7 +137,9 @@ Replace `Andy` with the bot's actual name, and replace the example pack and sche
 - Addressed continuation: `Andy, continue the last schematic`
 - Concise continuation: `!continueSchematic`
 - Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing north x=10 y=64 z=-4`
-- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing north x=10 y=64 z=-4`
+- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing south x=-10.5 y=64.75 z=-4.25`
+- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing east x=10 y=-64.5 z=-4`
+- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic raise facing west x=-10 y=64 z=4.5`
 
 These chat forms need no quotes, parentheses, or coordinate placeholders. The simple build targets the bot's floored position. If you need an explicit target, use all three finite named assignments, such as `x=10 y=64 z=-4`; partial coordinates are rejected. Balanced search assignments require `balanced` mode; grading budgets require `grading` mode. Malformed recognized requests are refused rather than sent to the model or partially interpreted as another command. A request addressed to another known bot is not executed locally. Ordinary actions and unrelated legacy commands remain available.
 
@@ -181,7 +183,7 @@ An effective balanced mode (including a balanced local default) permits only the
 
 Both new modes fail closed on unknown/unloaded or unclassified blocks, containers/block entities, fluids, portals, unbreakable states, unsafe support, or any site that cannot be checked completely. A rejection names the reason and relevant bound; choose a safe site, correct the configuration, supply the required resources, or reduce the requested operation rather than switching modes to bypass a safety check. Before each edit the runtime rechecks the target/support and verifies the resulting world state. If a world change, interruption, or failed postcondition happens mid-operation, it stops and reports verified and uncertain work; it does not automatically roll back. A repeated request performs fresh preflight, and destructive work needs fresh explicit intent/approval as applicable.
 
-North is authored identity; east, south, and west are successive clockwise cardinal turns, independent of the bot's facing. The default target is the bot's floored position; optional `x`, `y`, and `z` must be supplied together and are floored once. The transform preserves the full declared grid, including air margins. A schematic's optional authored `MindcraftAnchor` and Sponge `Offset` are composed once; with an anchor, the anchor pivot is placed at the requested target, so the selected transformed grid minimum may differ from that pivot. Without an authored anchor, the declared grid minimum is the target. The bot reports the selected grid minimum, orientation, and mode.
+North is the authored identity and default orientation, not a request to align the schematic with the bot's current facing; east, south, and west are successive clockwise cardinal turns, independent of the bot's facing. The default target is the bot's floored position; optional `x`, `y`, and `z` must be supplied together and are floored once. The transform preserves the full declared grid, including air margins. A schematic's optional authored `MindcraftAnchor` and Sponge `Offset` are composed once; with an anchor, the transformed anchor pivot targets the requested point, so the selected transformed grid minimum may differ from that pivot. Without an authored anchor, the transformed grid minimum targets that point. The bot reports the selected grid minimum, orientation, and mode.
 
 `!previewSchematicMaterials` inspects inventory and the active registry without changing the world, inventory, or source. A survival build also prints the preview before placement. Variant, multipart, or unverified item mappings stay unresolved; listed counts do not guarantee that items are obtainable or that the server can place the build.
 
@@ -208,6 +210,16 @@ For a one-request balanced search, named options override local settings, which 
 This authorization is limited to that build and the reviewed plant types; it does not establish natural provenance or authorize demolition of terrain or structures. Balanced mode's reviewed vegetation allowance likewise does not produce a separate yes/no prompt, and an explicit `clearSite: true` action value is authorization rather than a request to ask again. Destructive placement is separate: selecting the non-default `destructive` mode supplies intent for that build; balanced vegetation handling or `clearSite` never authorizes it. Destructive placement remains bounded to the schematic footprint and retains its preflight, hazard, tool, and edit checks.
 
 If a separate consent callback is actually invoked for a build path without prior authorization, only the player who requested that still-current operation can answer. The yes/no response is one-shot and expires after 30 seconds; decline, expiry, a stale operation, or interruption cancels that operation before the protected clearing or rebuild proceeds. These callback rules do not mean that balanced vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again.
+
+## Coordinates and orientation
+
+### Coordinate targets and authored anchors
+
+For an explicit build target, provide all three finite values as `x`, `y`, and `z`; a partial triple or any non-finite coordinate is rejected. Accepted finite coordinates are floored once before placement, including negative or fractional values. The default target is the bot's floored position.
+
+North is the authored identity and default orientation, not a request to align the schematic with the bot's current facing. East, south, and west rotate the authored grid clockwise from north; choosing a direction is independent of which way the bot faces.
+
+When a schematic has authored `MindcraftAnchor` metadata, the transformed anchor pivot targets the requested point; the transformed grid minimum may therefore be elsewhere. Without authored anchor metadata, the transformed grid minimum targets that point. The grid dimensions do not change, and the guide describes authored metadata only—it does not create or set anchor metadata or provide an anchor-setting command.
 
 ## Remembering, continuing, and cancelling
 

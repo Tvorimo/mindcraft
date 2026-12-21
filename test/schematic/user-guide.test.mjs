@@ -102,6 +102,31 @@ test('punctuation-free guide examples parse into registered named commands', asy
     );
     assert.equal(positionedBuild.params.orientation, 'north', 'the new direct build should parse its authored orientation');
 
+    const spatialTargets = new Map([
+        ['north', [10, 64, -4]],
+        ['south', [-10.5, 64.75, -4.25]],
+        ['east', [10, -64.5, -4]],
+        ['west', [-10, 64, 4.5]],
+    ]);
+    const positionedByOrientation = new Map(builds
+        .filter(({ params }) => params.x !== undefined)
+        .map(({ params }) => [params.orientation, params]));
+    assert.deepEqual(new Set(positionedByOrientation.keys()), new Set(spatialTargets.keys()),
+        'direct positioned examples should parse complete targets for all four cardinal orientations');
+    for (const [orientation, coordinates] of spatialTargets) {
+        const params = positionedByOrientation.get(orientation);
+        assert.deepEqual([params.x, params.y, params.z], coordinates,
+            `${orientation} example should expose its authored finite x/y/z target`);
+        assert.ok([params.x, params.y, params.z].every(Number.isFinite), `${orientation} target must be finite`);
+    }
+    for (const invalidTarget of [
+        'Andy, build example-pack/example-schematic delicate facing north x=1 y=2',
+        'Andy, build example-pack/example-schematic delicate facing north x=Infinity y=2 z=3',
+    ]) {
+        assert.equal(parseSchematicRequest(invalidTarget, { botName: 'Andy' }).kind, 'error',
+            `incomplete or non-finite target should be rejected: ${invalidTarget}`);
+    }
+
     const advanced = examples.find((example) => example.includes('radius='));
     const parsedAdvanced = parseSchematicRequest(advanced, { botName: 'Andy' });
     const { pack, name, ...advancedOptions } = parsedAdvanced.params;
@@ -110,6 +135,31 @@ test('punctuation-free guide examples parse into registered named commands', asy
         mode: 'balanced', radius: 3, threshold: 8,
         strategy: 'all', step: 2, selection: 'exhaustive', bisectDepth: 1,
     });
+});
+
+test('coordinate and anchor cookbook explains scoped authored and unanchored targets', async () => {
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
+    const heading = '### Coordinate targets and authored anchors';
+    const headingStart = guide.indexOf(`${heading}\n`);
+    const nextHeading = guide.indexOf('\n## ', headingStart + heading.length);
+    const section = headingStart >= 0
+        ? guide.slice(headingStart + heading.length, nextHeading < 0 ? guide.length : nextHeading)
+        : undefined;
+    assert.ok(section, 'guide is missing the coordinate and anchor cookbook');
+
+    for (const semantic of [
+        'all three finite values as `x`, `y`, and `z`',
+        'a partial triple or any non-finite coordinate is rejected',
+        'are floored once',
+        'North is the authored identity and default orientation',
+        'not a request to align the schematic with the bot\'s current facing',
+        'transformed anchor pivot targets the requested point',
+        'transformed grid minimum targets that point',
+        'The grid dimensions do not change',
+        'does not create or set anchor metadata',
+    ]) assert.ok(section.includes(semantic), `coordinate/anchor cookbook omits ${semantic}`);
+    assert.doesNotMatch(section, /!setAnchor|setAnchor\s*\(/,
+        'coordinate examples must not invent a runtime anchor-setting command');
 });
 
 test('discovery and material preview examples distinguish action and addressed LLM surfaces', async () => {
