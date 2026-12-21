@@ -87,9 +87,11 @@ test('punctuation-free guide examples parse into registered named commands', asy
     assert.deepEqual(commands, new Set(['!buildSchematic', '!continueSchematic']),
         'direct examples should cover builds and explicit continuation, without action-only syntax');
     const builds = parsedExamples.filter(({ commandName }) => commandName === '!buildSchematic');
-    for (const mode of ['balanced', 'grading', 'destructive', 'delicate']) {
+    for (const mode of ['balanced', 'grading', 'destructive', 'delicate', 'raise']) {
         assert.ok(builds.some(({ params }) => params.mode === mode), `direct examples omit ${mode} build semantics`);
     }
+    assert.ok(builds.every(({ params }) => !Object.hasOwn(params, 'clearSite')),
+        'direct build examples must not expose the action-only clearSite authorization');
     assert.ok(builds.some(({ params }) => params.orientation === 'east'), 'direct examples should retain east orientation coverage');
     const positionedBuild = builds.find(({ params }) => params.x !== undefined);
     assert.ok(positionedBuild, 'direct examples should include an explicit-coordinate build');
@@ -133,6 +135,56 @@ test('discovery and material preview examples distinguish action and addressed L
     ]) assert.ok(section.includes(semantic), `discovery/materials cookbook omits ${semantic}`);
 });
 
+test('placement scenarios parse supported requests and distinguish per-build intent from consent callbacks', async () => {
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
+    const heading = '## Choose a placement mode';
+    const headingStart = guide.indexOf(`${heading}\n`);
+    const nextHeading = guide.indexOf('\n## ', headingStart + heading.length);
+    const section = headingStart >= 0
+        ? guide.slice(headingStart + heading.length, nextHeading < 0 ? guide.length : nextHeading)
+        : undefined;
+    assert.ok(section, 'guide is missing the placement-mode cookbook');
+
+    const examples = [...section.matchAll(/^- \*\*(Delicate|Raise|Balanced|Grading|Destructive) —[^\n]*Direct request: `([^`]+)`$/gm)];
+    assert.deepEqual(examples.map(([, label]) => label), ['Delicate', 'Raise', 'Balanced', 'Grading', 'Destructive'],
+        'placement scenarios should each provide one supported direct request');
+    for (const [, label, request] of examples) {
+        const parsed = parseSchematicRequest(request, { botName: 'Andy', knownBotNames: [] });
+        assert.equal(parsed.kind, 'request', `${label} scenario request must parse`);
+        assert.equal(parsed.commandName, '!buildSchematic', `${label} scenario must resolve to the build action`);
+        assert.equal(parsed.params.mode, label.toLowerCase(), `${label} scenario must select its named mode`);
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined,
+            `${label} scenario request must pass registered command validation`);
+    }
+
+    const clearSiteHeading = '### Clear-site action authorization is not a chat argument';
+    const clearSiteStart = section.indexOf(`${clearSiteHeading}\n`);
+    const clearSiteEnd = section.indexOf('\n## ', clearSiteStart + clearSiteHeading.length);
+    const clearSiteSection = clearSiteStart >= 0
+        ? section.slice(clearSiteStart + clearSiteHeading.length, clearSiteEnd < 0 ? section.length : clearSiteEnd)
+        : undefined;
+    assert.ok(clearSiteSection, 'guide is missing the scoped clear-site and consent explanation');
+
+    for (const semantic of [
+        'flat, empty plot', 'occupied mismatch is a refusal', 'no more than 32 blocks above',
+        'does not follow a slope', 'strict mismatch limit, not permission to dig',
+        'mildly uneven, verified natural slope', 'within its configured depth, read, and edit budgets',
+        'inside that schematic volume', 'supplies per-build intent',
+        'selection itself does not trigger a second yes/no prompt',
+    ]) assert.ok(section.includes(semantic), `placement cookbook omits ${semantic}`);
+
+    for (const semantic of [
+        'registered build action, not on the direct chat forms',
+        '"clearSite":true', 'reviewed ordinary-vegetation allowlist',
+        'Balanced mode\'s reviewed vegetation allowance likewise does not produce a separate yes/no prompt',
+        'an explicit `clearSite: true` action value is authorization rather than a request to ask again',
+        'balanced vegetation handling or `clearSite` never authorizes it',
+        'without prior authorization', 'only the player who requested that still-current operation can answer',
+        'one-shot and expires after 30 seconds', 'decline, expiry, a stale operation, or interruption cancels that operation',
+        'do not mean that balanced vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again',
+    ]) assert.ok(clearSiteSection.includes(semantic), `clear-site/consent explanation omits ${semantic}`);
+});
+
 test('guide configuration covers the twelve supported keys, defaults, and bounds', async () => {
     const guide = await readRootFile('schematics/USER_GUIDE.md');
     const keys = [
@@ -154,10 +206,11 @@ test('guide configuration covers the twelve supported keys, defaults, and bounds
 test('guide explains bounded-mode safety, explicit demolition, recovery, and offline verification limits', async () => {
     const guide = await readRootFile('schematics/USER_GUIDE.md');
     for (const phrase of [
-        'explicit destructive intent', 'balanced vegetation consent never authorize demolition',
+        'explicit destructive intent',
         'rejects ambiguous/player-built terrain', 'budget overflow before the first edit',
         'fresh preflight', 'uncertain work', 'do not certify live Minecraft physics',
     ]) assert.ok(guide.toLowerCase().includes(phrase.toLowerCase()), `guide omits ${phrase}`);
+    assert.match(guide, /(?:`clearSite`|clearSite) and balanced vegetation authorization never authorize demolition/i);
     assert.doesNotMatch(guide, /not yet enabled|destructive placement is not implemented|grading is also deferred/i);
 });
 
