@@ -352,7 +352,8 @@ export async function revalidateRaiseEdit(bot, candidate, edit, options = {}) {
     const inspection = createInspection(bot, site.attemptIdentity, { Vec3Class: options.Vec3Class,
         now: options.now ?? site.tracker.now, yieldControl: options.yieldControl ?? defaultYield,
         maxWorldReads: options.maxWorldReads ?? site.tracker.maxWorldReads,
-        maxDurationMs: options.maxDurationMs ?? site.tracker.maxDurationMs, startedAt: site.tracker.started });
+        maxDurationMs: options.maxDurationMs ?? site.tracker.maxDurationMs, startedAt: site.tracker.started,
+        isInterrupted: options.isInterrupted });
     inspection.tracker.reads = site.tracker.reads;
     const target = await inspection.read(edit.position, { fresh: true });
     const expected = edit.kind === 'foundation' ? null : edit.cell;

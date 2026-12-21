@@ -1,6 +1,6 @@
 # Mindcraft Player Guide
 
-This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For developer setup, parser boundaries, and offline verification, see the [developer README](../README.md#schematic-runtime-developer-notes).
+This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For runtime architecture, integration, and developer checks, see the [developer guide](README.md).
 
 ## Registered commands
 
@@ -164,16 +164,16 @@ North is authored identity; east, south, and west are successive clockwise cardi
 
 ## Remembering, continuing, and cancelling
 
-After selecting a site, the runtime remembers one latest operation per local checkout: exact pack/name/release/format, selected grid minimum, orientation, and mode. It is shared by bots using that checkout, not per-player history. Missing, corrupt, unsafe, or unwritable memory disables continuation with a warning, not ordinary new builds. Nothing runs on startup. The record contains no approval, progress, source snapshot, world identity, or ownership proof; exact matching blocks do not prove who placed them.
+After selecting a site, the runtime can remember the most recent build selection and site for an explicit continuation request. This remembered selection is shared by bots using the same runtime checkout, not kept separately for each player. If it cannot be safely read or saved, continuation is unavailable but new builds can still be requested. Nothing resumes on startup, and matching blocks do not prove who placed them.
 
-Continue explicitly with the addressed or bang example above. The remembered selection and site are analyzed without coordinates or another site search. `continuationPolicy` precedence is explicit option → local `schematic_continuation_policy` → `ask`:
+Continue explicitly with the addressed or bang example above. The remembered selection and site are checked without coordinates or another site search. `continuationPolicy` precedence is explicit option → local `schematic_continuation_policy` → `ask`:
 
 - `ask` performs read-only full-grid analysis, asks once for a transient yes/no, and freshly validates after yes.
 - `allow` still requires your explicit continue request and full fresh validation.
 - `deny` refuses remembered continuation.
 - `off` disables remembered continuation only; it does not weaken ordinary build safety.
 
-Continuation reloads the exact remembered release/format, retains exact cells, and starts at the first missing cell in deterministic bottom-up, X-fastest order after verifying the whole declared volume and support. Occupied mismatches, intended-air obstructions, unknown/unloaded cells, or unverified support reject before writes. It never searches, clears, digs, or resumes automatically. Raise continuation is refused if its foundation cannot be fully verified. The compact record cannot prove that the current world/source bytes are unchanged or establish ownership; observable connection, dimension, or lifecycle changes cancel the attempt.
+Continuation uses the exact remembered release and format, verifies the whole declared volume and support, then starts at the first missing cell. Occupied mismatches, intended-air obstructions, unknown/unloaded cells, or unverified support reject the request before writes. It never searches, clears, digs, or resumes automatically. Raise continuation is refused if its foundation cannot be fully verified; a changed connection, dimension, or world cancels the attempt.
 
 Use `!stop` to stop current commands/actions; an explicit stop or replacement invalidates pending schematic recovery. Death, disconnect, respawn, changed world, declined/expired confirmation, or cancellation also prevents continuation writes. An eligible temporary interruption may allow repeating the same `!buildSchematic` selection to resume its in-process operation after cleanup and fresh validation; this is separate from the latest-operation continuation journal. There is no detached retry loop or automatic revival of cancelled work.
 

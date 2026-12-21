@@ -10,7 +10,7 @@ import { parseSchematicRequest } from '../../src/agent/commands/schematic-reques
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readRootFile = (name) => fs.readFile(path.join(projectRoot, name), 'utf8');
 
-test('player guide documents every currently registered command and links resolve', async () => {
+test('player guide documents every currently registered command and local links resolve', async () => {
     const guide = await readRootFile('schematics/USER_GUIDE.md');
     const commands = getCommandSpec();
     const documentedNames = new Set([...guide.matchAll(/`!?([A-Za-z][A-Za-z0-9]*)`/g)].map((match) => match[1]));
@@ -27,12 +27,36 @@ test('player guide documents every currently registered command and links resolv
         await fs.access(path.resolve(projectRoot, 'schematics', target));
     }
 
+    const developerGuide = await readRootFile('schematics/README.md');
+    const developerLinks = [...developerGuide.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map((match) => match[1]);
+    assert.ok(developerLinks.length > 0);
+    for (const href of developerLinks) {
+        if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith('#')) continue;
+        const target = decodeURIComponent(href.split(/[?#]/, 1)[0]);
+        assert.ok(target, `empty local link target in ${href}`);
+        await fs.access(path.resolve(projectRoot, 'schematics', target));
+    }
+
     const readme = await readRootFile('README.md');
+    assert.match(readme, /\[developer guide\]\(schematics\/README\.md\)/i);
     assert.match(readme, /\[player guide\]\(schematics\/USER_GUIDE\.md\)/i);
     assert.doesNotMatch(readme, /\[player guide\]\(USER_GUIDE\.md\)/i);
+    assert.doesNotMatch(readme, /Three-Repository Build|mindcraft-blueprints|mindcraft-schems|PACKS_DIR=|TARGET_VERSIONS=/i);
     assert.doesNotMatch(`${guide}\n${readme}`, /docs\/SCHEMATICS\.md/);
     await assert.rejects(fs.access(path.join(projectRoot, 'docs/SCHEMATICS.md')), { code: 'ENOENT' });
     await assert.rejects(fs.access(path.join(projectRoot, 'USER_GUIDE.md')), { code: 'ENOENT' });
+});
+
+test('public schematic documentation excludes internal process-history artifacts', async () => {
+    const documents = await Promise.all([
+        readRootFile('README.md'),
+        readRootFile('schematics/README.md'),
+        readRootFile('schematics/USER_GUIDE.md'),
+    ]);
+    const internalHistory = /\bMilestone\s+\d|historical (?:offline|acceptance|test) (?:evidence|results)|(?:offline|test|verification) (?:acceptance )?(?:evidence|results?).{0,100}20\d{2}-\d{2}-\d{2}|\bexit\s+124\b|localhost:8141|Socket\.IO diagnosis|OpenSpec|pause-for-confirmation|\btests? (?:passed|passing)\s+\d+\/\d+/is;
+    for (const [index, document] of documents.entries()) {
+        assert.doesNotMatch(document, internalHistory, `public document ${index} contains internal process history`);
+    }
 });
 
 test('punctuation-free guide examples parse into registered named commands', async () => {
@@ -123,20 +147,22 @@ test('generated default packs are ignored while the tracked placeholder remains 
     assert.equal(placeholder.status, 1, 'the placeholder must not be ignored');
 });
 
-test('README publishes the complete three-repository build and setup workflow', async () => {
-    const readme = await readRootFile('README.md');
-    const heading = '## Three-Repository Build & Setup Workflow';
-    assert.equal(readme.split(heading).length - 1, 1, 'README must have one shared workflow heading');
-    const workflow = readme.slice(readme.indexOf(heading) + heading.length);
+test('developer guide publishes the complete three-repository build and setup workflow', async () => {
+    const readme = await readRootFile('schematics/README.md');
+    assert.match(readme, /`SCHEMATICS_DIR` environment variable.*`schematics_dir`/s);
+    assert.doesNotMatch(readme, /## Three-Repository Build & Setup Workflow/);
+    const detailedHeading = '### Compile and try the tracked synthetic example';
+    assert.equal(readme.split(detailedHeading).length - 1, 1, 'developer guide must have one detailed example workflow');
+    const workflow = readme.slice(readme.indexOf(detailedHeading) + detailedHeading.length);
     for (const required of [
-        'mindcraft-blueprints', 'mindcraft-schems', 'make validate', 'make test',
+        'mindcraft-blueprints', 'mindcraft-schems',
+        'make -C ../mindcraft-blueprints validate', 'make -C ../mindcraft-schems test',
         'PACKS_DIR=examples/workflow', 'TARGET_VERSIONS=fixture_gamma',
-        'SOURCE_VERSION=fixture_alpha', 'OUT_DIR=../mindcraft-pr001-runtime/schematics/packs',
+        'SOURCE_VERSION=fixture_alpha', 'OUT_DIR=../mindcraft/schematics/packs',
         'workflow-smoke__blueprints%2Fsmoke__fixture_gamma.schem',
         'synthetic DataVersion `1003`', 'npm install',
-        'SCHEMATICS_DIR', '`schematics_dir`',
         'npm run test:schematic && npm run test:ownership',
         '`make test-schematic` is narrower', 'refuses to overwrite',
-        'Do not relabel this synthetic output',
+        'do not treat the synthetic output as real-release content',
     ]) assert.ok(workflow.includes(required), `three-repository workflow omits ${required}`);
 });

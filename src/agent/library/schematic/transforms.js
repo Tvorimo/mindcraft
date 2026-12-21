@@ -270,14 +270,9 @@ export function transformSchematic(schematic, { operations, origin, registry } =
             || anchor.z < 0 || anchor.z >= sourceSize.z) {
             throw new RangeError('anchor must be within the declared schematic grid');
         }
-        // Sponge Offset is present in both terms: T(cell + Offset) - T(anchor + Offset).
-        // For this affine transform its translation cancels, leaving the transformed
-        // anchor relative to grid zero while keeping the returned plan minimum-corner based.
-        const shiftedAnchor = transformVector({ x: anchor.x + offset.x,
-            y: anchor.y + offset.y, z: anchor.z + offset.z }, normalized);
-        const shiftedOffset = transformVector(offset, normalized);
-        const pivot = { x: shiftedAnchor.x - shiftedOffset.x,
-            y: shiftedAnchor.y - shiftedOffset.y, z: shiftedAnchor.z - shiftedOffset.z };
+        // Sponge Offset appears in both affine terms and cancels. Avoid adding it
+        // to the anchor: valid safe-integer inputs can produce an inexact sum.
+        const pivot = transformVector(anchor, normalized);
         const transformBase = transformCoordinate({ x: 0, y: 0, z: 0 }, sourceSize, normalized);
         const transformedAnchor = { x: pivot.x + transformBase.x,
             y: pivot.y + transformBase.y, z: pivot.z + transformBase.z };

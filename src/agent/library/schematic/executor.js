@@ -286,14 +286,14 @@ async function executeSchematicMode(bot, schematic, {
             record = getSchematicRecoveryRecord(handle);
         } else {
             identity = captureSchematicAttemptIdentity(bot);
-        const selectedPlan = mode === 'raise' ? planRaiseSchematicSite : mode === 'destructive' ? planDestructiveSite :
-            mode === 'grading' ? planTerrainGradingSite :
-            plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
+            const selectedPlan = mode === 'raise' ? planRaiseSchematicSite : mode === 'destructive' ? planDestructiveSite :
+                mode === 'grading' ? planTerrainGradingSite :
+                    plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
             candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
             if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
-            ((mode === 'delicate' || mode === 'raise' || mode === 'destructive' || mode === 'grading') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
+                ((mode === 'delicate' || mode === 'raise' || mode === 'destructive' || mode === 'grading') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
                 (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
             }
@@ -535,6 +535,7 @@ async function executeSchematicMode(bot, schematic, {
                     throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain-grading fill was interrupted or the world identity changed');
                 }
                 await settle({ bot, cell, position, recovery: handle });
+                check();
                 let after;
                 try { after = captureSchematicBlockState(bot, bot.blockAt(new Vec3Class(position.x, position.y, position.z)), position); }
                 catch { after = null; }
@@ -739,6 +740,7 @@ async function executeSchematicMode(bot, schematic, {
                     throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Raise foundation edit was interrupted or the world identity changed');
                 }
                 await settle({ bot, cell, position: cell.position, recovery: handle });
+                check();
                 const placedBlock = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z));
                 const placedSnapshot = captureSchematicBlockState(bot, placedBlock, cell.position);
                 if (!schematicCellMatches(placedSnapshot, cell)) {
