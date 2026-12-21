@@ -70,16 +70,35 @@ test('punctuation-free guide examples parse into registered named commands', asy
         : undefined;
     assert.ok(section, 'guide is missing the chat example section');
     const examples = [...section.matchAll(/^-\s+[^:]+:\s+`([^`]+)`\s*$/gm)].map((match) => match[1]);
-    assert.equal(examples.length, 7, 'all documented schematic player examples should be parser-covered');
+    assert.ok(examples.length > 0, 'the direct schematic example section should expose parser-covered requests');
 
     const specs = new Set(getCommandSpec().map(({ name, action }) => `${action ? '!' : ''}${name}`));
+    const parsedExamples = [];
     for (const example of examples) {
         const parsed = parseSchematicRequest(example, { botName: 'Andy', knownBotNames: [] });
         assert.equal(parsed.kind, 'request', example);
         assert.ok(specs.has(parsed.commandName), `example resolves to unregistered ${parsed.commandName}`);
         const command = buildCommand(parsed.commandName, parsed.params);
         assert.equal(command.error, undefined, `example fails command validation: ${example}`);
+        parsedExamples.push({ example, ...parsed });
     }
+
+    const commands = new Set(parsedExamples.map(({ commandName }) => commandName));
+    assert.deepEqual(commands, new Set(['!buildSchematic', '!continueSchematic']),
+        'direct examples should cover builds and explicit continuation, without action-only syntax');
+    const builds = parsedExamples.filter(({ commandName }) => commandName === '!buildSchematic');
+    for (const mode of ['balanced', 'grading', 'destructive', 'delicate']) {
+        assert.ok(builds.some(({ params }) => params.mode === mode), `direct examples omit ${mode} build semantics`);
+    }
+    assert.ok(builds.some(({ params }) => params.orientation === 'east'), 'direct examples should retain east orientation coverage');
+    const positionedBuild = builds.find(({ params }) => params.x !== undefined);
+    assert.ok(positionedBuild, 'direct examples should include an explicit-coordinate build');
+    assert.deepEqual(
+        [positionedBuild.params.x, positionedBuild.params.y, positionedBuild.params.z],
+        [10, 64, -4],
+        'the addressed build should parse its complete finite target coordinates',
+    );
+    assert.equal(positionedBuild.params.orientation, 'north', 'the new direct build should parse its authored orientation');
 
     const advanced = examples.find((example) => example.includes('radius='));
     const parsedAdvanced = parseSchematicRequest(advanced, { botName: 'Andy' });
@@ -89,6 +108,29 @@ test('punctuation-free guide examples parse into registered named commands', asy
         mode: 'balanced', radius: 3, threshold: 8,
         strategy: 'all', step: 2, selection: 'exhaustive', bisectDepth: 1,
     });
+});
+
+test('discovery and material preview examples distinguish action and addressed LLM surfaces', async () => {
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
+    const heading = '## Discover schematics and preview survival materials';
+    const headingStart = guide.indexOf(`${heading}\n`);
+    const nextHeading = guide.indexOf('\n## ', headingStart + heading.length);
+    const section = headingStart >= 0
+        ? guide.slice(headingStart + heading.length, nextHeading < 0 ? guide.length : nextHeading)
+        : undefined;
+    assert.ok(section, 'guide is missing the discovery and materials cookbook');
+
+    for (const semantic of [
+        '{"name":"listSchematics","params":{}}',
+        '{"name":"previewSchematicMaterials","params":{"pack":"example-pack","name":"example-schematic","format":"sponge"}}',
+        'Illustrative addressed LLM-mediated equivalents (not parser-recognized schematic chat syntax)',
+        'Andy, list the available schematics.',
+        'Andy, preview survival materials for example-pack/example-schematic using sponge format.',
+        'do not inspect accessible chests',
+        'do not treat a requirements preview as proof of sufficiency',
+        'not a build orientation',
+        'direct chat does not accept `format`',
+    ]) assert.ok(section.includes(semantic), `discovery/materials cookbook omits ${semantic}`);
 });
 
 test('guide configuration covers the twelve supported keys, defaults, and bounds', async () => {

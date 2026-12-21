@@ -136,6 +136,8 @@ Replace `Andy` with the bot's actual name, and replace the example pack and sche
 - Concise destructive rebuild: `!buildSchematic example-pack example-schematic destructive`
 - Addressed continuation: `Andy, continue the last schematic`
 - Concise continuation: `!continueSchematic`
+- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing north x=10 y=64 z=-4`
+- Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing north x=10 y=64 z=-4`
 
 These chat forms need no quotes, parentheses, or coordinate placeholders. The simple build targets the bot's floored position. If you need an explicit target, use all three finite named assignments, such as `x=10 y=64 z=-4`; partial coordinates are rejected. Balanced search assignments require `balanced` mode; grading budgets require `grading` mode. Malformed recognized requests are refused rather than sent to the model or partially interpreted as another command. A request addressed to another known bot is not executed locally. Ordinary actions and unrelated legacy commands remain available.
 
@@ -144,6 +146,27 @@ The model interface remains a named-parameter JSON command, for example:
 ```command
 {"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"balanced","orientation":"east"}}
 ```
+
+## Discover schematics and preview survival materials
+
+Use the registered query to inspect the local catalog before choosing a schematic. It takes no arguments and reports exact pack/name entries, releases, available formats, and declared dimensions. Use those exact catalog values in later action calls; the example names below are placeholders, not a promise that a particular pack is installed.
+
+The registered action interfaces are distinct from the small direct-chat grammar above. The catalog query takes no parameters; a material preview requires exact `pack` and `name`, and accepts optional `format` (`sponge` or `mcedit`) when matching variants are ambiguous:
+
+```command
+{"name":"listSchematics","params":{}}
+{"name":"previewSchematicMaterials","params":{"pack":"example-pack","name":"example-schematic","format":"sponge"}}
+```
+
+Illustrative addressed LLM-mediated equivalents (not parser-recognized schematic chat syntax):
+
+> Player: Andy, list the available schematics.
+>
+> Player: Andy, preview survival materials for example-pack/example-schematic using sponge format.
+
+The preview is a non-destructive requirements estimate based on the selected schematic and active registry. It may report unresolved states and does not guarantee obtainability or placement. Its inventory figures are only as current as the inventory snapshot used for that preview; they do not establish that the bot has enough materials, and they do not inspect accessible chests. Ask separately for an actual inventory and accessible-chest check, and proceed only from observed counts; do not treat a requirements preview as proof of sufficiency.
+
+`format` selects a catalog variant for the preview; it is not a build orientation. Orientation is supported on the build action and on the direct build grammar, such as the addressed north-facing build above. The preview action does not accept orientation, and direct chat does not accept `format`; use the registered build action when an explicit format is needed for construction.
 
 ## Modes, orientation, and safety
 
