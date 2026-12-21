@@ -162,6 +162,75 @@ test('coordinate and anchor cookbook explains scoped authored and unanchored tar
         'coordinate examples must not invent a runtime anchor-setting command');
 });
 
+test('recovery cookbook parses explicit continuation and scopes action policy and stop semantics', async () => {
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
+    const heading = '## Remembering, continuing, and cancelling';
+    const headingStart = guide.indexOf(`${heading}\n`);
+    const nextHeading = guide.indexOf('\n## ', headingStart + heading.length);
+    const section = headingStart >= 0
+        ? guide.slice(headingStart + heading.length, nextHeading < 0 ? guide.length : nextHeading)
+        : undefined;
+    assert.ok(section, 'guide is missing the remembered-operation recovery cookbook');
+
+    const recoveryHeading = '### Recover an interrupted build explicitly';
+    const recoveryStart = section.indexOf(`${recoveryHeading}\n`);
+    const cancelHeading = '### Cancel current work instead of recovering it';
+    const cancelStart = section.indexOf(`${cancelHeading}\n`);
+    const recovery = recoveryStart >= 0
+        ? section.slice(recoveryStart + recoveryHeading.length, cancelStart < 0 ? section.length : cancelStart)
+        : undefined;
+    const cancel = cancelStart >= 0 ? section.slice(cancelStart + cancelHeading.length) : undefined;
+    assert.ok(recovery, 'guide is missing explicit interrupted-build recovery examples');
+    assert.ok(cancel, 'guide is missing the separate cancellation explanation');
+
+    const directExamples = [...recovery.matchAll(/^(?:- Addressed recovery:|- Argument-free bang action:) `([^`]+)`$/gm)]
+        .map(([, example]) => example);
+    assert.deepEqual(directExamples, ['Andy, continue the last schematic', '!continueSchematic']);
+    for (const example of directExamples) {
+        const parsed = parseSchematicRequest(example, { botName: 'Andy', knownBotNames: [] });
+        assert.equal(parsed.kind, 'request', `${example} must parse as an explicit continuation`);
+        assert.equal(parsed.commandName, '!continueSchematic');
+        assert.deepEqual(parsed.params, {});
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined);
+    }
+    for (const unsupported of [
+        '!continueSchematic allow',
+        'Andy, continue the last schematic allow',
+    ]) assert.equal(parseSchematicRequest(unsupported, { botName: 'Andy' }).kind, 'error',
+        `direct continuation must not accept a policy argument: ${unsupported}`);
+
+    for (const semantic of [
+        'reuse the saved schematic selection and selected site',
+        'The default `ask` policy',
+        '`allow` skips the confirmation only; it still requires an explicit continuation request',
+        '`deny` refuses remembered continuation, while `off` disables it',
+        'registered `continueSchematic` action accepts `ask`, `allow`, `deny`, or `off`',
+        'not either direct chat form',
+        'Illustrative LLM dialogue only (not a parser-covered phrase',
+        'Andy, continue building.',
+    ]) assert.ok(recovery.includes(semantic), `recovery cookbook omits ${semantic}`);
+
+    const actionJson = [...recovery.matchAll(/```command\s*\n([\s\S]*?)\n```/g)]
+        .map(([, json]) => JSON.parse(json))
+        .find(({ name }) => name === 'continueSchematic');
+    assert.deepEqual(actionJson, {
+        name: 'continueSchematic', params: { continuationPolicy: 'allow' },
+    }, 'the policy override must be shown through the registered continuation action');
+    const action = getCommandSpec().find(({ name }) => name === 'continueSchematic');
+    assert.equal(action?.action, true, 'continuation policy must be exposed on a registered action');
+    assert.ok(action?.params?.find(({ name }) => name === 'continuationPolicy')?.optional,
+        'the registered continuation action must expose the optional policy parameter');
+    assert.equal(buildCommand(actionJson.name, actionJson.params).error, undefined,
+        'the documented policy override must pass registered action validation');
+
+    assert.ok(cancel.includes('`!stop` separately'));
+    assert.ok(cancel.includes('stops currently executing commands/actions'));
+    assert.ok(cancel.includes('invalidates pending schematic recovery'));
+    assert.ok(cancel.includes('do not expect a later continuation request to restore work canceled by `!stop`'));
+    assert.ok(getCommandSpec().some(({ name, action }) => name === 'stop' && action),
+        '`!stop` must remain a registered action');
+});
+
 test('discovery and material preview examples distinguish action and addressed LLM surfaces', async () => {
     const guide = await readRootFile('schematics/USER_GUIDE.md');
     const heading = '## Discover schematics and preview survival materials';

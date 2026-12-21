@@ -225,6 +225,29 @@ When a schematic has authored `MindcraftAnchor` metadata, the transformed anchor
 
 After selecting a site, the runtime can remember the most recent build selection and site for an explicit continuation request. This remembered selection is shared by bots using the same runtime checkout, not kept separately for each player. If it cannot be safely read or saved, continuation is unavailable but new builds can still be requested. Nothing resumes on startup, and matching blocks do not prove who placed them.
 
+### Recover an interrupted build explicitly
+
+If an interrupted build left a valid remembered operation, request continuation explicitly with either parser-supported form:
+
+- Addressed recovery: `Andy, continue the last schematic`
+- Argument-free bang action: `!continueSchematic`
+
+Both reuse the saved schematic selection and selected site; they do not take coordinates or search for another site. The addressed wording is exact, and `!continueSchematic` takes no arguments. Continuation does not happen automatically.
+
+The default `ask` policy analyzes the remembered operation and asks for a one-time confirmation before fresh validation and placement. A per-call policy override belongs to the registered action interface, not either direct chat form; for example, this registered action call selects `allow` for this explicit request:
+
+```command
+{"name":"continueSchematic","params":{"continuationPolicy":"allow"}}
+```
+
+`allow` skips the confirmation only; it still requires an explicit continuation request and full fresh safety validation. `deny` refuses remembered continuation, while `off` disables it. The registered `continueSchematic` action accepts `ask`, `allow`, `deny`, or `off` as its optional `continuationPolicy`; do not append these values to `!continueSchematic` or the addressed phrase.
+
+Illustrative LLM dialogue only (not a parser-covered phrase or a guaranteed command): a player might say “Andy, continue building.”
+
+### Cancel current work instead of recovering it
+
+Use `!stop` separately when you intend to cancel: it stops currently executing commands/actions and invalidates pending schematic recovery. This is cancellation, not a pause-and-resume sequence; do not expect a later continuation request to restore work canceled by `!stop`.
+
 Continue explicitly with the addressed or bang example above. The remembered selection and site are checked without coordinates or another site search. `continuationPolicy` precedence is explicit option → local `schematic_continuation_policy` → `ask`:
 
 - `ask` performs read-only full-grid analysis, asks once for a transient yes/no, and freshly validates after yes.
