@@ -2,6 +2,15 @@
 
 This is the canonical player-facing guide. Ask your bot naturally for ordinary actions. The command names below are the commands registered by this runtime; operator-only controls remain subject to the server's operator policy. Schematic chat has a deliberately small, punctuation-light grammar documented below. For runtime architecture, integration, and developer checks, see the [developer guide](README.md).
 
+## In this guide
+
+- [Direct schematic chat examples](#punctuation-free-schematic-chat-examples)
+- [Discover schematics and check material needs](#discover-schematics-and-preview-survival-materials)
+- [Choose a placement mode](#choose-a-placement-mode)
+- [Coordinates and orientation](#coordinates-and-orientation)
+- [Remember, continue, or cancel work](#remembering-continuing-and-cancelling)
+- [Follow an end-to-end player workflow](#end-to-end-player-workflow)
+
 ## Registered commands
 
 These names are registered in the current runtime. The bot can explain command-specific arguments when you ask it; schematic commands and their exact options are documented in detail in this guide.
@@ -128,6 +137,8 @@ For every key, precedence is explicit named command option → local setting →
 ## Punctuation-free schematic chat examples
 
 Replace `Andy` with the bot's actual name, and replace the example pack and schematic with names shown by `!listSchematics`.
+
+The repeated `example-pack/example-schematic` selection is a reusable placeholder for parser and option examples, not a claim that this pack is installed or that repeated examples refer to distinct assets. Substitute exact entries from the local catalog.
 
 - Addressed build: `Andy, build example-pack/example-schematic balanced facing east`
 - Concise bang build: `!buildSchematic example-pack example-schematic balanced east`
@@ -260,3 +271,25 @@ Continuation uses the exact remembered release and format, verifies the whole de
 Use `!stop` to stop current commands/actions; an explicit stop or replacement invalidates pending schematic recovery. Death, disconnect, respawn, changed world, declined/expired confirmation, or cancellation also prevents continuation writes. An eligible temporary interruption may allow repeating the same `!buildSchematic` selection to resume its in-process operation after cleanup and fresh validation; this is separate from the latest-operation continuation journal. There is no detached retry loop or automatic revival of cancelled work.
 
 Offline schematic and ownership tests exercise request normalization, configured limits, preflight policy, and mocked edit/recovery behavior. They do not certify live Minecraft physics, server plugins, or every registry's natural-terrain evidence; grading remains deliberately conservative where the runtime cannot establish safe support or provenance.
+
+## End-to-end player workflow
+
+The dialogue below is illustrative, model-mediated interaction—not a parser contract or a promise about local assets or live world state. Each reply is a conditional example: it is appropriate only if the catalog, fresh inventory/chest checks, and site inspection actually return the observations described. If an observation is unavailable, stale, or different, report that and re-check; do not infer it from the material preview.
+
+> **Player:** Andy, list the available schematics and show a material preview for the exact entry I choose.
+>
+> **Andy (illustrative, model-mediated):** If the catalog actually lists `example-pack/example-schematic` with a Sponge variant, that exact entry can be selected for preview; the example name is a placeholder, so use the pack, name, and format your catalog reports. If that selected preview reports a requirement of 32 oak planks, that is a requirement estimate, not evidence that I have them.
+>
+> **Player:** Check your current inventory and accessible chests for those materials. Tell me the observed counts separately; don't count the preview as stock.
+>
+> **Andy (illustrative, model-mediated):** In this sample only, after fresh checks succeed, suppose I observe 24 oak planks in inventory and 12 in an accessible chest. That is 36 observed planks against the preview's 32-plank estimate. If a chest cannot be reached, counts differ, or any required material is short, I would report that observed shortfall instead; I would not assume the preview supplied anything.
+>
+> **Player:** The build site is uneven. I want to keep this footprint and allow only modest changes. Which mode is safer?
+>
+> **Andy (illustrative, model-mediated):** If inspection confirms a mild, verified natural slope, grading keeps the footprint and elevation fixed within its configured cut, fill, read, and edit limits. It refuses ambiguous or player-built ground and other unsafe or over-budget sites before edits. Balanced is an alternative only if a nearby horizontal site at the requested elevation is acceptable; it searches around that elevation and does not follow the slope.
+>
+> **Player:** Keep the footprint and request bounded grading at x=120, y=64, z=-30, facing east. Do not switch to demolition if the site is unsafe.
+>
+> **Andy (illustrative, model-mediated):** The supported addressed build request is `Andy, build example-pack/example-schematic grading facing east x=120 y=64 z=-30`; replace the example selection with the exact catalog entry. I would proceed only after the normal fresh site and material checks pass. This request is not destructive intent or blanket clearing permission; if an operation-specific consent callback is actually presented, only your response to that current operation applies, and a decline, expiry, stale response, or interruption does not authorize it to proceed.
+
+The sample counts and catalog entry above are illustrative observations, not defaults. Keep approval tied to the operation that asks for it, and use the recovery and safety limits described in the relevant sections of this guide.

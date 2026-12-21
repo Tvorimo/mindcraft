@@ -71,6 +71,7 @@ test('punctuation-free guide examples parse into registered named commands', asy
     assert.ok(section, 'guide is missing the chat example section');
     const examples = [...section.matchAll(/^-\s+[^:]+:\s+`([^`]+)`\s*$/gm)].map((match) => match[1]);
     assert.ok(examples.length > 0, 'the direct schematic example section should expose parser-covered requests');
+    assert.equal(new Set(examples).size, examples.length, 'direct parser examples should not duplicate requests');
 
     const specs = new Set(getCommandSpec().map(({ name, action }) => `${action ? '!' : ''}${name}`));
     const parsedExamples = [];
@@ -252,6 +253,78 @@ test('discovery and material preview examples distinguish action and addressed L
         'not a build orientation',
         'direct chat does not accept `format`',
     ]) assert.ok(section.includes(semantic), `discovery/materials cookbook omits ${semantic}`);
+});
+
+test('end-to-end player workflow stays illustrative, ordered, supported, and navigable', async () => {
+    const guide = await readRootFile('schematics/USER_GUIDE.md');
+    const heading = '## End-to-end player workflow';
+    const start = guide.indexOf(`${heading}\n`);
+    const workflow = start >= 0 ? guide.slice(start + heading.length) : undefined;
+    assert.ok(workflow, 'guide is missing the end-to-end player workflow');
+
+    const navigationStart = guide.indexOf('## In this guide\n');
+    const navigationEnd = guide.indexOf('\n## ', navigationStart + 1);
+    const navigation = navigationStart >= 0
+        ? guide.slice(navigationStart, navigationEnd < 0 ? guide.length : navigationEnd)
+        : undefined;
+    assert.ok(navigation, 'guide is missing the player-facing cookbook navigation');
+    for (const anchor of [
+        '#punctuation-free-schematic-chat-examples',
+        '#discover-schematics-and-preview-survival-materials',
+        '#choose-a-placement-mode', '#coordinates-and-orientation',
+        '#remembering-continuing-and-cancelling', '#end-to-end-player-workflow',
+    ]) assert.ok(navigation.includes(`](${anchor})`), `guide navigation omits ${anchor}`);
+
+    assert.match(guide, /repeated `example-pack\/example-schematic` selection is a reusable placeholder/,
+        'reused parser examples must be identified as placeholders, not distinct installed assets');
+    const stages = [
+        'Andy, list the available schematics',
+        'Check your current inventory and accessible chests',
+        'The build site is uneven',
+        'request bounded grading at x=120, y=64, z=-30, facing east',
+    ].map((marker) => workflow.indexOf(marker));
+    assert.ok(stages.every((index) => index >= 0), 'workflow must include catalog, observed resources, terrain choice, and a build request');
+    assert.deepEqual(stages, [...stages].sort((left, right) => left - right),
+        'workflow stages must proceed from discovery through the requested build');
+    assert.equal((workflow.match(/^> \*\*Andy \(illustrative, model-mediated\):\*\*/gm) ?? []).length, 4,
+        'each of the four agent replies must be visibly illustrative and model-mediated');
+
+    for (const semantic of [
+        'not a parser contract', 'only if the catalog, fresh inventory/chest checks, and site inspection actually return',
+        'not evidence that I have them', 'after fresh checks succeed', '24 oak planks in inventory and 12 in an accessible chest',
+        '36 observed planks against the preview\'s 32-plank estimate', 'If a chest cannot be reached',
+        'mild, verified natural slope', 'grading keeps the footprint and elevation fixed',
+        'Balanced is an alternative only if a nearby horizontal site', 'does not follow the slope',
+        'supported addressed build request is', 'replace the example selection with the exact catalog entry',
+        'not destructive intent or blanket clearing permission', 'only your response to that current operation applies',
+        'decline, expiry, stale response, or interruption does not authorize it to proceed',
+    ]) assert.ok(workflow.includes(semantic), `end-to-end workflow omits ${semantic}`);
+
+    const directHeading = '## Punctuation-free schematic chat examples';
+    const directStart = guide.indexOf(`${directHeading}\n`);
+    const directEnd = guide.indexOf('\n## ', directStart + directHeading.length);
+    const directSection = directStart >= 0
+        ? guide.slice(directStart + directHeading.length, directEnd < 0 ? guide.length : directEnd)
+        : '';
+    assert.ok(!directSection.includes('End-to-end player workflow')
+        && !directSection.includes('supported addressed build request'),
+    'illustrative conversation must remain outside direct-parser extraction');
+
+    const buildMatch = workflow.match(/supported addressed build request is `([^`]+)`/);
+    assert.ok(buildMatch, 'workflow should provide a concrete supported build form');
+    const parsed = parseSchematicRequest(buildMatch[1], { botName: 'Andy', knownBotNames: [] });
+    assert.equal(parsed.kind, 'request');
+    assert.equal(parsed.commandName, '!buildSchematic');
+    assert.deepEqual(parsed.params, {
+        pack: 'example-pack', name: 'example-schematic', mode: 'grading', orientation: 'east',
+        x: 120, y: 64, z: -30,
+    });
+    assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined,
+        'the conversational example must resolve to a supported, validated build request');
+
+    for (const forbidden of [/\bMilestone\s+\d/i, /debug log/i, /OpenSpec/i]) {
+        assert.doesNotMatch(workflow, forbidden, `player dialogue contains internal terminology ${forbidden}`);
+    }
 });
 
 test('placement scenarios parse supported requests and distinguish per-build intent from consent callbacks', async () => {
