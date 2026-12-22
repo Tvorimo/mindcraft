@@ -13,7 +13,8 @@ const FORMAT_EXTENSIONS = Object.freeze({
 });
 function requireSafeSegment(value, label) {
     if (typeof value !== 'string' || !value || value === '.' || value === '..'
-        || /[<>:"/\\|?*\u0000-\u001f\u007f]/.test(value)) {
+        || /[<>:"/\\|?*]/.test(value)
+        || value.split('').some((character) => character.charCodeAt(0) <= 0x1f || character.charCodeAt(0) === 0x7f)) {
         throw new TypeError(`safe ${label} required`);
     }
     return value;
@@ -145,6 +146,17 @@ export async function discoverSchematics(options = {}) {
     });
 }
 
+function requireSupportedFormat(format) {
+    if (format !== undefined && !Object.values(FORMAT_EXTENSIONS).includes(format)) {
+        throw new TypeError('supported schematic format required');
+    }
+    return format;
+}
+
+function describeVariants(entries) {
+    return [...new Set(entries.map((entry) => `${entry.name}@${entry.version} (${entry.format})`))].join(', ');
+}
+
 /** Select one exact pack/name/release; never guess a pack or fall back to another release/format. */
 export function selectSchematic(catalog, selection) {
     if (!catalog || !Array.isArray(catalog.entries)) throw new TypeError('schematic catalogue required');
@@ -152,15 +164,45 @@ export function selectSchematic(catalog, selection) {
     const pack = requireSafeSegment(selection.pack, 'pack name');
     const name = requireSafeSegment(selection.name, 'schematic name');
     const version = requireExactJavaRelease(selection.version);
-    if (selection.format !== undefined && !Object.values(FORMAT_EXTENSIONS).includes(selection.format)) {
-        throw new TypeError('supported schematic format required');
-    }
+    const format = requireSupportedFormat(selection.format);
 
     const matches = catalog.entries.filter((entry) => entry.pack === pack
         && entry.name === name
         && entry.version === version
-        && (selection.format === undefined || entry.format === selection.format));
+        && (format === undefined || entry.format === format));
     if (matches.length === 0) throw new Error(`schematic variant unavailable: ${pack}/${name}@${version}`);
     if (matches.length > 1) throw new Error(`schematic selection is ambiguous; specify a format: ${pack}/${name}@${version}`);
+    return matches[0];
+}
+
+/** Resolve one numeric filename prefix inside an explicitly selected pack. */
+export function selectSchematicByPrefix(catalog, selection) {
+    if (!catalog || !Array.isArray(catalog.entries)) throw new TypeError('schematic catalogue required');
+    if (!selection || typeof selection !== 'object') throw new TypeError('schematic selection required');
+    const pack = requireSafeSegment(selection.pack, 'pack name');
+    if (typeof selection.prefix !== 'string' || !/^\d+$/.test(selection.prefix)) {
+        throw new TypeError('numeric schematic filename prefix required as a string');
+    }
+    const release = selection.release === undefined ? undefined : requireExactJavaRelease(selection.release);
+    const format = requireSupportedFormat(selection.format);
+    const filenamePrefix = `${selection.prefix}_`;
+    const matches = catalog.entries.filter((entry) => entry.pack === pack
+        && entry.name.startsWith(filenamePrefix)
+        && entry.name.length > filenamePrefix.length
+        && (release === undefined || entry.version === release)
+        && (format === undefined || entry.format === format));
+
+    if (matches.length === 0) {
+        const filters = [release ? `release ${release}` : null, format ? `format ${format}` : null].filter(Boolean).join(' and ');
+        throw new Error(`no schematic filename beginning with ${filenamePrefix} in pack ${pack}${filters ? ` for ${filters}` : ''}; check the pack, prefix, release, and format`);
+    }
+    if (matches.length > 1) {
+        const variants = describeVariants(matches);
+        const identities = new Set(matches.map((entry) => `${entry.name}\0${entry.version}\0${entry.format}`));
+        if (identities.size === 1) {
+            throw new Error(`multiple schematic files match prefix ${selection.prefix} in pack ${pack}; remove duplicate catalogue files and retry`);
+        }
+        throw new Error(`schematic prefix ${selection.prefix} is ambiguous in pack ${pack}${release ? ` at release ${release}` : ''}${format ? ` in format ${format}` : ''}; specify a release and/or format to select one of: ${variants}`);
+    }
     return matches[0];
 }

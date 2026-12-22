@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { discoverSchematics, selectSchematic } from '../../src/agent/library/schematic/catalog.js';
+import { discoverSchematics, selectSchematic, selectSchematicByPrefix } from '../../src/agent/library/schematic/catalog.js';
 import { RUNTIME_ROOT } from '../../src/agent/library/schematic/config.js';
 
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -150,7 +150,7 @@ test('catalog validates each configured root and child path once', async (t) => 
     await fs.writeFile(ignored, 'not a schematic');
     const calls = new Map();
     const lstat = fs.lstat.bind(fs);
-    t.mock.method(fs, 'lstat', async (candidate, ...args) => {
+    t.mock.method(fs, 'lstat', (candidate, ...args) => {
         calls.set(candidate, (calls.get(candidate) ?? 0) + 1);
         return lstat(candidate, ...args);
     });
@@ -182,4 +182,78 @@ test('catalog rejects symlink ancestors, asset directories and ignored or dangli
     const ignoredLink = path.join(asset, 'notes.txt');
     await fs.symlink(path.join(root, 'missing'), ignoredLink);
     await assert.rejects(discoverSchematics(options(content)), /symbolic link/);
+});
+
+test('numeric filename prefixes are pack-scoped strings with leading zeros preserved', async (t) => {
+    const root = await createFixture(t);
+    await addSchematic(root, 'pack1', '02_bee_hot_air_balloon', '1.21.6');
+    await addSchematic(root, 'pack1', '020_wrong_prefix', '1.21.6');
+    await addSchematic(root, 'pack1', '2_without_zero', '1.21.6');
+    await addSchematic(root, 'pack2', '02_other_pack', '1.21.6');
+    const catalog = await discoverSchematics({ env: { SCHEMATICS_DIR: root }, config: {}, projectRoot: RUNTIME_ROOT });
+
+    const selected = selectSchematicByPrefix(catalog, { pack: 'pack1', prefix: '02' });
+    assert.equal(selected.pack, 'pack1');
+    assert.equal(selected.name, '02_bee_hot_air_balloon');
+    assert.equal(selected.version, '1.21.6');
+    assert.equal(selected.format, 'sponge');
+    assert.equal(selectSchematic(catalog, {
+        pack: 'pack1', name: '02_bee_hot_air_balloon', version: '1.21.6',
+    }).name, '02_bee_hot_air_balloon');
+    assert.equal(selectSchematicByPrefix(catalog, { pack: 'pack1', prefix: '2' }).name, '2_without_zero');
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: 'pack1', prefix: '03' }), /no schematic filename/);
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: 'missing-pack', prefix: '02' }), /in pack missing-pack/);
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: 'pack1', prefix: 2 }), /prefix required as a string/);
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: '../pack1', prefix: '02' }), /safe pack name required/);
+});
+
+test('numeric prefix resolution refuses filename collisions and lists actionable variants', async (t) => {
+    const root = await createFixture(t);
+    await addSchematic(root, 'pack-one', '04_pagoda', '1.20.4');
+    await addSchematic(root, 'pack-one', '04_tower', '1.20.4');
+    const catalog = await discoverSchematics({ env: { SCHEMATICS_DIR: root }, config: {}, projectRoot: RUNTIME_ROOT });
+
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: 'pack-one', prefix: '04' }), (error) => {
+        assert.match(error.message, /ambiguous/);
+        assert.match(error.message, /specify a release and\/or format/);
+        assert.match(error.message, /04_pagoda@1\.20\.4 \(sponge\)/);
+        assert.match(error.message, /04_tower@1\.20\.4 \(sponge\)/);
+        return true;
+    });
+    assert.throws(() => selectSchematicByPrefix(catalog, {
+        pack: 'pack-one', prefix: '04', release: '1.20.4', format: 'sponge',
+    }), /ambiguous/);
+});
+
+test('numeric prefix collisions across releases and formats require explicit filters', async (t) => {
+    const root = await createFixture(t);
+    await addSchematic(root, 'pack-one', '07_gazebo', '1.20.4', '.schem');
+    await addSchematic(root, 'pack-one', '07_gazebo', '1.21.6', '.schem');
+    await addSchematic(root, 'pack-one', '07_bridge', '1.21.6', '.schem');
+    const catalog = await discoverSchematics({ env: { SCHEMATICS_DIR: root }, config: {}, projectRoot: RUNTIME_ROOT });
+
+    assert.throws(() => selectSchematicByPrefix(catalog, { pack: 'pack-one', prefix: '07' }), /ambiguous.*specify a release and\/or format/);
+    assert.throws(() => selectSchematicByPrefix(catalog, {
+        pack: 'pack-one', prefix: '07', format: 'sponge',
+    }), /ambiguous/);
+    const releaseSelected = selectSchematicByPrefix(catalog, {
+        pack: 'pack-one', prefix: '07', release: '1.20.4', format: 'sponge',
+    });
+    assert.equal(releaseSelected.name, '07_gazebo');
+    assert.equal(releaseSelected.version, '1.20.4');
+    assert.equal(releaseSelected.format, 'sponge');
+    assert.throws(() => selectSchematicByPrefix(catalog, {
+        pack: 'pack-one', prefix: '07', release: '1.19', format: 'sponge',
+    }), /no schematic filename.*release 1\.19.*format sponge/);
+
+    const formatRoot = await createFixture(t);
+    await addSchematic(formatRoot, 'pack-two', '08_shed', '1.21.6', '.schem');
+    await addSchematic(formatRoot, 'pack-two', '08_shed', '1.21.6', '.schematic');
+    const formatCatalog = await discoverSchematics({ env: { SCHEMATICS_DIR: formatRoot }, config: {}, projectRoot: RUNTIME_ROOT });
+    assert.throws(() => selectSchematicByPrefix(formatCatalog, {
+        pack: 'pack-two', prefix: '08', release: '1.21.6',
+    }), /ambiguous.*specify a release and\/or format/);
+    assert.equal(selectSchematicByPrefix(formatCatalog, {
+        pack: 'pack-two', prefix: '08', release: '1.21.6', format: 'mcedit',
+    }).format, 'mcedit');
 });
