@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { createSchematicScanContext } from '../../src/agent/library/schematic/planner.js';
 import { captureSchematicAttemptIdentity } from '../../src/agent/library/schematic/site-validation.js';
+import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 import { planTerrainGradingSite } from '../../src/agent/library/schematic/terrain-grading.js';
 
 class Vec3 { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
@@ -71,6 +73,21 @@ function fixture(surfaces = [63], { sizeX = surfaces.length, initial, fillItems 
     };
     return { bot, world, reads, edits, schematic, common, get readsAtFirstEdit() { return readsAtFirstEdit; } };
 }
+
+test('grading evaluation routes terrain reads through the shared context and remains read-only', async () => {
+    const f = fixture([63]);
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'grading', Vec3Class: Vec3, scanContext, now: () => 0, yieldControl: async () => {},
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128,
+        validateDigTool: () => true,
+    });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(candidate.search.reads, scanContext.stats.reads);
+    assert.equal(f.reads.length, scanContext.stats.reads);
+    assert.deepEqual(f.edits, []);
+});
 
 test('grading fixes X/Z/elevation and orders cuts and stable fills deterministically', async () => {
     const f = fixture([65, 63, 61]);

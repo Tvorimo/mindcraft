@@ -5,6 +5,7 @@ import { candidateOffsets, generateCandidateOrigins } from './candidate-generato
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
     selectedSchematicPosition, snapshotSchematicPlan } from './site-validation.js';
+import { createRaiseSiteEvaluator, raisePlannerLimits } from './raise-planner.js';
 
 const MAX_WORLD_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
@@ -47,6 +48,14 @@ export function createSchematicScanContext(bot, {
     let reads = 0;
     let scannedCells = 0;
     let candidatesVisited = 0;
+    let reuseSnapshots = false;
+    const worldReads = new Map();
+    const snapshots = new Map();
+    const positionKey = (position) => `${position.x},${position.y},${position.z}`;
+    const countScannedCell = async () => {
+        scannedCells++;
+        if (scannedCells % 128 === 0) await yieldBounded();
+    };
 
     const check = () => {
         assertSchematicAttemptCurrent(bot, identity, isInterrupted);
@@ -63,10 +72,20 @@ export function createSchematicScanContext(bot, {
 
     return Object.freeze({
         identity,
+        startedAt: started,
+        now,
+        maxWorldReads,
+        maxDurationMs,
         check,
-        async readBlock(Vec3Class, position) {
+        enableSnapshotReuse() { reuseSnapshots = true; },
+        async readBlock(Vec3Class, position, { readCeiling = maxWorldReads } = {}) {
             check();
-            if (reads >= maxWorldReads) {
+            const key = positionKey(position);
+            if (reuseSnapshots && worldReads.has(key)) {
+                await countScannedCell();
+                return worldReads.get(key);
+            }
+            if (reads >= Math.min(maxWorldReads, readCeiling)) {
                 throw planningError('SCHEMATIC_SITE_BUDGET', 'Schematic search exceeded its world-read budget; incomplete sites are not eligible');
             }
             reads++;
@@ -74,14 +93,61 @@ export function createSchematicScanContext(bot, {
             try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
             catch { block = null; }
             check();
-            scannedCells++;
-            if (scannedCells % 128 === 0) await yieldBounded();
+            if (reuseSnapshots) worldReads.set(key, block);
+            await countScannedCell();
             return block;
         },
+        async readWorld(Vec3Class, position, options) {
+            const key = positionKey(position);
+            if (reuseSnapshots && snapshots.has(key)) {
+                await this.readBlock(Vec3Class, position, options);
+                return Object.freeze({ block: worldReads.get(key), snapshot: snapshots.get(key) });
+            }
+            const block = await this.readBlock(Vec3Class, position, options);
+            const snapshot = captureSchematicBlockState(bot, block, position);
+            if (reuseSnapshots) snapshots.set(key, snapshot);
+            return Object.freeze({ block, snapshot });
+        },
+        async readSnapshot(Vec3Class, position, options) {
+            return (await this.readWorld(Vec3Class, position, options)).snapshot;
+        },
+        get remainingReads() { return maxWorldReads - reads; },
         async betweenCandidates() { await yieldBounded(); },
         visitCandidate() { candidatesVisited++; },
         get stats() { return Object.freeze({ reads, scannedCells, candidatesVisited, elapsedMs: now() - started }); },
     });
+}
+
+/** Search bounded upward origins using the same context and one-origin raise evaluator. */
+export async function planRaiseSchematicSite(bot, schematic, options = {}) {
+    const context = options.scanContext ?? createSchematicScanContext(bot, {
+        ...options, maxWorldReads: Math.min(options.maxWorldReads ?? raisePlannerLimits.maxWorldReads,
+            raisePlannerLimits.maxWorldReads),
+    });
+    context.enableSnapshotReuse();
+    const evaluator = createRaiseSiteEvaluator(bot, schematic, { ...options, scanContext: context });
+    const { origin, maxY } = evaluator;
+    const candidatesTotal = maxY - origin.y + 1;
+    const candidates = generateCandidateOrigins({ origin, scopes: ['origin', 'vertical'],
+        minVerticalShift: 1, maxVerticalShift: maxY - origin.y, allowNegativeVertical: false,
+        minY: origin.y, maxY, strategy: 'all', step: 1, bisectDepth: 0 });
+    let candidatesVisited = 0;
+    let failure = 'No fully safe raise elevation was found within 32 blocks';
+    for (const candidateOrigin of candidates) {
+        if (candidatesVisited) await context.betweenCandidates();
+        context.check();
+        context.visitCandidate();
+        candidatesVisited++;
+        try {
+            const candidate = await evaluator.evaluate(candidateOrigin);
+            return Object.freeze({ ...candidate, search: Object.freeze({ reads: context.stats.reads,
+                candidatesVisited, candidatesTotal, strategy: 'raise', selection: 'lowest_safe_y' }) });
+        } catch (error) {
+            if (error?.code !== 'SCHEMATIC_SITE_UNSAFE') throw error;
+            failure = error.message;
+        }
+    }
+    throw planningError('SCHEMATIC_NO_SITE', failure);
 }
 
 /** Read-only clearing site search. No block edits are exposed or performed here. */
@@ -136,10 +202,8 @@ export async function planClearingSchematicSite(bot, schematic, {
             context.check();
             const cell = plan.cells[index];
             const position = selectedSchematicPosition(cell.position, candidateOrigin);
-            const block = await context.readBlock(Vec3Class, position);
-
             let observed;
-            try { observed = captureSchematicBlockState(bot, block, position); }
+            try { observed = await context.readSnapshot(Vec3Class, position); }
             catch (error) {
                 if (error?.code !== 'SCHEMATIC_SITE_UNSAFE') throw error;
                 firstUnsafe ??= error.message;

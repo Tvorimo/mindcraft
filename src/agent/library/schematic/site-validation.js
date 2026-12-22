@@ -198,6 +198,20 @@ export function captureSchematicBlockState(bot, block, position) {
         tags: registeredBlockTags(bot, block) });
 }
 
+/** Read a world snapshot only through the request context when one is supplied. */
+export async function readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext = null) {
+    if (scanContext) {
+        if (typeof scanContext.readSnapshot !== 'function' || scanContext.identity == null) {
+            throw new TypeError('a valid shared schematic scan context is required');
+        }
+        return await scanContext.readSnapshot(Vec3Class, position);
+    }
+    let block;
+    try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+    catch { block = null; }
+    return captureSchematicBlockState(bot, block, position);
+}
+
 /** Use the active login codec entry, never Mineflayer's pre-login fallback height. */
 export function verifiedSchematicDimensionBounds(bot) {
     const dimension = bot?.game?.dimension;
@@ -376,7 +390,7 @@ function sameBlockState(left, right) {
 export async function planDelicateSchematicSite(bot, schematic, {
     Vec3Class, attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
     now = () => performance.now(), yieldControl = yieldToEvents,
-    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
     if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function') {
         throw new TypeError('delicate planning requires read-only block inspection and a vector implementation');
@@ -387,7 +401,10 @@ export async function planDelicateSchematicSite(bot, schematic, {
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
     const plan = snapshotSchematicPlan(schematic);
-    const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const identity = scanContext?.identity ?? attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    if (scanContext && (typeof scanContext.readSnapshot !== 'function' || identity !== (attemptIdentity ?? identity))) {
+        throw new TypeError('a valid shared schematic scan context is required');
+    }
     const started = checkClock(now);
     let reads = 0;
     let missing = 0;
@@ -401,14 +418,11 @@ export async function planDelicateSchematicSite(bot, schematic, {
 
     for (let index = 0; index < plan.cells.length; index++) {
         check();
-        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
+        if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
         const cell = plan.cells[index];
-        let block;
+        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext);
         reads++;
-        try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
-        catch { block = null; }
         check();
-        const observed = captureSchematicBlockState(bot, block, cell.position);
         if (!schematicCellSatisfied(observed, cell)) {
             if (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name)) {
                 throw siteError('SCHEMATIC_SITE_UNSAFE',
@@ -431,7 +445,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
 /** Freshly revalidate a delicate site's exact snapshots before every edit; it never authorizes clearing. */
 export async function revalidateDelicateSchematicSite(bot, candidate, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
-    yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+    yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
     if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
@@ -453,14 +467,11 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
     };
     for (let index = 0; index < site.plan.cells.length; index++) {
         check();
-        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh delicate site validation exceeded the world-read budget');
+        if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh delicate site validation exceeded the world-read budget');
         const cell = site.plan.cells[index];
+        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext);
         reads++;
-        let block;
-        try { block = bot.blockAt(new Vec3Class(cell.position.x, cell.position.y, cell.position.z)); }
-        catch { throw siteError('SCHEMATIC_SITE_UNSAFE', `Cannot freshly inspect ${cell.position.x},${cell.position.y},${cell.position.z}`); }
         check();
-        const observed = captureSchematicBlockState(bot, block, cell.position);
         if (!sameBlockState(observed, site.snapshots[index])) {
             throw siteError('SCHEMATIC_SITE_CHANGED', `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
         }
@@ -483,6 +494,7 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
 export async function validateDelicatePlacementSupport(bot, candidate, snapshots, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, cellIndex = null,
+    scanContext = null,
 } = {}) {
     const site = candidate?.site;
     const plan = site?.plan;
@@ -505,7 +517,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
         if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation timed out');
     };
-    const neighborAt = (position) => {
+    const neighborAt = async (position) => {
         const x = position.x - plan.origin.x, y = position.y - plan.origin.y, z = position.z - plan.origin.z;
         if (x >= 0 && x < plan.size.x && y >= 0 && y < plan.size.y && z >= 0 && z < plan.size.z) {
             return simulated.get(key(position)) ?? snapshots[(y * plan.size.z + z) * plan.size.x + x];
@@ -513,13 +525,10 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         const positionKey = key(position);
         if (!outside.has(positionKey)) {
             check();
-            if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded the world-read budget');
+            if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded the world-read budget');
             reads++;
-            let block;
-            try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
-            catch { block = null; }
             check();
-            outside.set(positionKey, captureSchematicBlockState(bot, block, position));
+            outside.set(positionKey, await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext));
         }
         return outside.get(positionKey);
     };
@@ -533,10 +542,11 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
             if (!definition || definition !== bot.registry?.blocksByName?.[cell.name] || definition.name !== cell.name) {
                 throw siteError('SCHEMATIC_SITE_UNSAFE', `Active registry does not support ${cell.name} for delicate placement`);
             }
-            const supported = PLACEMENT_SUPPORT_OFFSETS.some(([dx, dy, dz]) => {
-                const neighbor = neighborAt({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz });
-                return neighbor.boundingBox === 'block' && !AIR_NAMES.has(neighbor.name);
-            });
+            let supported = false;
+            for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
+                const neighbor = await neighborAt({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz });
+                if (neighbor.boundingBox === 'block' && !AIR_NAMES.has(neighbor.name)) { supported = true; break; }
+            }
             if (!supported) {
                 throw siteError(cellIndex === null ? 'SCHEMATIC_SITE_UNSAFE' : 'SCHEMATIC_SITE_CHANGED',
                     `Delicate placement cannot verify solid adjacent support at ${cell.position.x},${cell.position.y},${cell.position.z}`);
@@ -555,7 +565,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
 export async function revalidateClearingSchematicSite(bot, candidate, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents,
-    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
+    maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
     if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
@@ -577,15 +587,12 @@ export async function revalidateClearingSchematicSite(bot, candidate, {
     const current = [];
     for (let index = 0; index < site.plan.cells.length; index++) {
         check();
-        if (reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh site validation exceeded the world-read budget');
+        if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh site validation exceeded the world-read budget');
         const cell = site.plan.cells[index];
         const position = selectedSchematicPosition(cell.position, candidate);
+        const snapshot = await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext);
         reads++;
-        let block;
-        try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
-        catch { throw siteError('SCHEMATIC_SITE_UNSAFE', `Cannot freshly inspect ${position.x},${position.y},${position.z}`); }
         check();
-        const snapshot = captureSchematicBlockState(bot, block, position);
         const planned = site.snapshots[index];
         if (snapshot.name !== planned.name || snapshot.stateId !== planned.stateId ||
             !sameProperties(snapshot.properties, planned.properties) || snapshot.attached !== planned.attached ||

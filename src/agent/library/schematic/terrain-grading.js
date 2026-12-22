@@ -96,7 +96,7 @@ function asCell(snapshot, position, index) {
 export async function planTerrainGradingSite(bot, schematic, {
     Vec3Class, attemptIdentity, isInterrupted = () => Boolean(bot?.interrupt_code), now,
     yieldControl, maxDurationMs = schematicSiteLimits.maxDurationMs, gradingMaxCut = 2,
-    gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, validateDigTool,
+    gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, validateDigTool, scanContext = null,
 } = {}) {
     const plan = snapshotSchematicPlan(schematic);
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for grading inspection');
@@ -110,7 +110,10 @@ export async function planTerrainGradingSite(bot, schematic, {
     if (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > schematicSiteLimits.maxDurationMs) {
         throw gradingError('SCHEMATIC_SITE_BUDGET', 'Terrain-grading inspection duration must stay within the runtime bound');
     }
-    const identity = attemptIdentity;
+    const identity = scanContext?.identity ?? attemptIdentity;
+    if (scanContext && (typeof scanContext.readWorld !== 'function' || identity !== (attemptIdentity ?? identity))) {
+        throw new TypeError('a valid shared schematic scan context is required');
+    }
     const origin = plan.origin;
     const foundationY = origin.y - 1;
     if (!Number.isSafeInteger(foundationY)) throw gradingError('SCHEMATIC_SITE_UNSAFE', 'Grading foundation elevation is outside safe coordinates');
@@ -159,7 +162,8 @@ export async function planTerrainGradingSite(bot, schematic, {
     const snapshots = new Map();
     const blocks = new Map();
     const check = () => {
-        assertSchematicAttemptCurrent(bot, identity, isInterrupted);
+        if (scanContext) scanContext.check();
+        else assertSchematicAttemptCurrent(bot, identity, isInterrupted);
         const current = clock();
         if (!Number.isFinite(current)) throw new TypeError('monotonic clock must return a finite number');
         if (current - started >= maxDurationMs) throw gradingError('SCHEMATIC_SITE_BUDGET', 'Terrain-grading inspection exceeded its time budget');
@@ -169,11 +173,16 @@ export async function planTerrainGradingSite(bot, schematic, {
         if (reads >= gradingMaxReads) throw gradingError('SCHEMATIC_SITE_BUDGET',
             `Terrain-grading inspection exceeded gradingMaxReads (${gradingMaxReads})`);
         let block;
-        try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
-        catch { block = null; }
+        let snapshot;
+        if (scanContext) {
+            ({ block, snapshot } = await scanContext.readWorld(Vec3Class, position));
+        } else {
+            try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+            catch { block = null; }
+        }
         reads++;
         check();
-        const snapshot = captureSchematicBlockState(bot, block, position);
+        snapshot ??= captureSchematicBlockState(bot, block, position);
         snapshots.set(key, snapshot);
         blocks.set(key, block);
         if (reads % 128 === 0 && reads < required.size) {
@@ -182,7 +191,7 @@ export async function planTerrainGradingSite(bot, schematic, {
         }
     }
     const read = (position) => snapshots.get(pointKey(position));
-    const readDependency = (position) => {
+    const readDependency = async (position) => {
         const key = pointKey(position);
         if (snapshots.has(key)) return snapshots.get(key);
         check();
@@ -191,11 +200,16 @@ export async function planTerrainGradingSite(bot, schematic, {
                 `Terrain-grading gravity dependency exceeds gradingMaxReads (${gradingMaxReads})`);
         }
         let block;
-        try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
-        catch { block = null; }
+        let snapshot;
+        if (scanContext) {
+            ({ block, snapshot } = await scanContext.readWorld(Vec3Class, position));
+        } else {
+            try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
+            catch { block = null; }
+        }
         reads++;
         check();
-        const snapshot = captureSchematicBlockState(bot, block, position);
+        snapshot ??= captureSchematicBlockState(bot, block, position);
         snapshots.set(key, snapshot);
         blocks.set(key, block);
         return snapshot;
@@ -254,7 +268,7 @@ export async function planTerrainGradingSite(bot, schematic, {
             while (gravityAffected(read({ x, y: supportY, z }))) {
                 if (dependencies >= gravityDependencyDepth) throw gradingError('SCHEMATIC_SITE_UNSAFE',
                     `Gravity support chain exceeds the bounded dependency depth at ${x},${supportY},${z}`);
-                const below = readDependency({ x, y: supportY - 1, z });
+                const below = await readDependency({ x, y: supportY - 1, z });
                 dependencies++;
                 if (air(below) || below.boundingBox !== 'block' || isUnsafeSchematicPreparationHazard(below)) {
                     throw gradingError('SCHEMATIC_SITE_UNSAFE',

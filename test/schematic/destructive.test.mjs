@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { createSchematicScanContext } from '../../src/agent/library/schematic/planner.js';
+import { planDestructiveSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
@@ -56,6 +58,20 @@ function fixture(cells, { initial = [], mode = 'destructive' } = {}) {
     };
     return { bot, schematic, world, reads, edits, toolChecks, common };
 }
+
+test('extracted destructive preflight uses the scan context and stays read-only', async () => {
+    const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await planDestructiveSchematicSite(f.bot, f.schematic,
+        { Vec3Class: Vec3, scanContext });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(scanContext.stats.reads, f.reads.length);
+    assert.ok(f.reads.includes('0,65,0'), 'the non-blueprint top boundary must be checked');
+    assert.ok(f.reads.includes('10,63,10'), 'live footing must be checked');
+    assert.deepEqual(f.edits, []);
+    assert.deepEqual(f.toolChecks, []);
+});
 
 test('destructive rebuild preflights and clears the complete box, including matching solids and authored air', async () => {
     const f = fixture(['stone', 'air', 'dirt'], { initial: [

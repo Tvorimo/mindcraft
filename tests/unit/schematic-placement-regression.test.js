@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
-import { planRaiseSchematicSite, revalidateRaiseEdit } from '../../src/agent/library/schematic/raise-planner.js';
+import { planRaiseSchematicSite } from '../../src/agent/library/schematic/planner.js';
+import { revalidateRaiseEdit } from '../../src/agent/library/schematic/raise-planner.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }

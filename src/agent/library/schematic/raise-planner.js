@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
-import { assertRaiseEntitiesClear, assertSchematicAttemptCurrent, captureSchematicAttemptIdentity, captureSchematicBlockState,
+import { assertRaiseEntitiesClear, assertSchematicAttemptCurrent, captureSchematicBlockState,
     isStableRaiseGround, sameSchematicBlockState, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
 
@@ -23,7 +23,7 @@ const pointKey = ({ x, y, z }) => `${x},${y},${z}`;
 const defaultYield = () => yieldToEvents();
 
 function createInspection(bot, identity, { Vec3Class, now, yieldControl, maxWorldReads, maxDurationMs,
-    startedAt = null, isInterrupted = () => Boolean(bot?.interrupt_code) }) {
+    startedAt = null, isInterrupted = () => Boolean(bot?.interrupt_code), scanContext = null }) {
     if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function') {
         throw new TypeError('raise planning requires read-only block inspection and a vector implementation');
     }
@@ -47,6 +47,9 @@ function createInspection(bot, identity, { Vec3Class, now, yieldControl, maxWorl
     const read = (position, { fresh = false } = {}) => {
         check();
         const key = pointKey(position);
+        if (!fresh && scanContext) {
+            return scanContext.readSnapshot(Vec3Class, position, { readCeiling: maxWorldReads });
+        }
         if (!fresh && cache.has(key)) return cache.get(key);
         if (tracker.reads >= maxWorldReads) {
             throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise inspection exceeded its 100000-read budget; no site was selected');
@@ -197,96 +200,84 @@ function checkRaiseDimensions(schematic) {
     }
 }
 
-/** Search only upward at fixed X/Z and return the lowest fully inspected, safe origin. */
-export async function planRaiseSchematicSite(bot, schematic, {
+/** Prepare a read-only evaluator for one fixed-X/Z raise origin at a time. */
+export function createRaiseSiteEvaluator(bot, schematic, {
     Vec3Class, attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
     now = () => performance.now(), yieldControl = yieldToEvents,
-    maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS,
+    maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
     if (typeof isInterrupted !== 'function') throw new TypeError('raise interruption check must be a function');
+    if (typeof scanContext?.readSnapshot !== 'function' || typeof scanContext?.check !== 'function') {
+        throw new TypeError('raise evaluation requires a shared schematic scan context');
+    }
+    if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_WORLD_READS ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
+        throw new RangeError('raise inspection budgets may only be reduced from the design maximums');
+    }
     checkRaiseDimensions(schematic);
     const source = snapshotSchematicPlan(schematic);
     checkVolumeBudget(source);
-    const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const identity = scanContext.identity;
+    if (attemptIdentity && attemptIdentity !== identity) throw new TypeError('raise evaluation identity does not match its scan context');
     const bounds = verifiedSchematicDimensionBounds(bot);
     if (source.origin.y < bounds.minY || source.origin.y + source.size.y > bounds.maxYExclusive) {
         throw raiseError('SCHEMATIC_SITE_UNSAFE', 'Requested raise origin is outside the verified active dimension bounds');
     }
-    const inspection = createInspection(bot, identity, { Vec3Class, now, yieldControl, maxWorldReads, maxDurationMs, isInterrupted });
+    const readCeiling = Math.min(maxWorldReads, scanContext.maxWorldReads ?? maxWorldReads);
+    const inspection = createInspection(bot, identity, { Vec3Class, now: scanContext.now ?? now, yieldControl,
+        maxWorldReads: readCeiling, maxDurationMs: Math.min(maxDurationMs, scanContext.maxDurationMs ?? maxDurationMs),
+        startedAt: scanContext.startedAt, isInterrupted, scanContext });
     const dirt = dirtState(bot);
     entityList(bot);
-    const firstFailure = { message: 'No fully safe raise elevation was found within 32 blocks' };
     const maxY = Math.min(source.origin.y + MAX_RISE, bounds.maxYExclusive - source.size.y);
-    for (let y = source.origin.y; y <= maxY; y++) {
-        inspection.check();
-        const plan = raisedPlan(source, y);
-        let ground;
-        try { ground = await inspectGround(bot, plan.origin, plan.size, bounds, inspection); }
-        catch (error) {
-            if (error?.code === 'SCHEMATIC_SITE_BUDGET' || error?.code === 'SCHEMATIC_CLEAR_CANCELLED') throw error;
-            firstFailure.message = error.message;
-            continue;
+    const evaluate = async (candidateOrigin) => {
+        if (candidateOrigin?.x !== source.origin.x || candidateOrigin?.z !== source.origin.z ||
+            !Number.isSafeInteger(candidateOrigin?.y) || candidateOrigin.y < source.origin.y || candidateOrigin.y > maxY) {
+            throw new RangeError('raise candidate must be within the bounded fixed-X/Z upward range');
         }
+        inspection.check();
+        const plan = raisedPlan(source, candidateOrigin.y);
+        const ground = await inspectGround(bot, plan.origin, plan.size, bounds, inspection);
         if (!ground || ground.overBudget) {
-            firstFailure.message = ground?.overBudget ? 'Raise foundation exceeds the 4096-edit ceiling' : 'Raise has no air-only foundation path to verified stable ground';
-            if (ground?.overBudget) throw raiseError('SCHEMATIC_SITE_BUDGET', firstFailure.message);
-            continue;
+            if (ground?.overBudget) throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise foundation exceeds the 4096-edit ceiling');
+            throw raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no air-only foundation path to verified stable ground');
         }
         const snapshots = [];
-        let invalid = false;
         for (const cell of plan.cells) {
             inspection.check();
-            let observed;
-            try { observed = await inspection.read(cell.position); }
-            catch (error) {
-                if (error?.code === 'SCHEMATIC_SITE_BUDGET' || error?.code === 'SCHEMATIC_CLEAR_CANCELLED') throw error;
-                firstFailure.message = error.message;
-                invalid = true;
-                break;
-            }
+            const observed = await inspection.read(cell.position);
             snapshots.push(observed);
             if (!schematicCellSatisfied(observed, cell) &&
                 (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
-                firstFailure.message = `Raise volume contains an occupied mismatch at ${cell.position.x},${cell.position.y},${cell.position.z}`;
-                invalid = true;
-                break;
+                throw raiseError('SCHEMATIC_SITE_UNSAFE',
+                    `Raise volume contains an occupied mismatch at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
         }
-        if (invalid || snapshots.length !== plan.cells.length) continue;
         const missing = plan.cells.filter((cell, index) => !schematicAirNames.has(cell.name) &&
             !schematicCellMatches(snapshots[index], cell)).length;
         const plannedEdits = ground.foundation.length + missing;
         if (plannedEdits > MAX_PLANNED_EDITS) {
             throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise planned edits exceed the 4096-edit ceiling');
         }
-        try {
-            assertRaiseEntitiesClear(bot, ground.columns, plan.origin, plan.size);
-            const foundation = Object.freeze(ground.foundation.map((cell) => Object.freeze({ ...cell,
-                stateId: dirt.stateId, properties: dirt.properties })));
-            const scheduled = await proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspection);
-            // Reserve enough inspection capacity for a complete fresh preflight, per-edit checks and final audit.
-            const reserve = plan.cells.length * 2 + foundation.length * 2 + ground.columns.length + scheduled.length * 14;
-            if (inspection.tracker.reads + reserve > maxWorldReads) {
-                throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise cannot complete fresh checks within the 100000-read ceiling');
-            }
-            inspection.check();
-            const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots),
-                complete: true, columns: Object.freeze(ground.columns), foundation,
-                dirt, bounds, tracker: inspection.tracker });
-            return Object.freeze({ dx: 0, dy: y - source.origin.y, dz: 0, obstructions: missing,
-                complete: true, site, search: Object.freeze({ reads: inspection.tracker.reads,
-                    candidatesVisited: y - source.origin.y + 1, candidatesTotal: maxY - source.origin.y + 1,
-                    strategy: 'raise', selection: 'lowest_safe_y' }) });
-        } catch (error) {
-            if (error?.code === 'SCHEMATIC_SITE_BUDGET' || error?.code === 'SCHEMATIC_CLEAR_CANCELLED') throw error;
-            firstFailure.message = error.message;
+        assertRaiseEntitiesClear(bot, ground.columns, plan.origin, plan.size);
+        const foundation = Object.freeze(ground.foundation.map((cell) => Object.freeze({ ...cell,
+            stateId: dirt.stateId, properties: dirt.properties })));
+        const scheduled = await proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspection);
+        // Reserve enough inspection capacity for a complete fresh preflight, per-edit checks and final audit.
+        const reserve = plan.cells.length * 2 + foundation.length * 2 + ground.columns.length + scheduled.length * 14;
+        inspection.tracker.reads = scanContext.stats.reads;
+        if (inspection.tracker.reads + reserve > readCeiling) {
+            throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise cannot complete fresh checks within the 100000-read ceiling');
         }
-        if ((y - source.origin.y + 1) % 4 === 0) {
-            await yieldControl();
-            inspection.check();
-        }
-    }
-    throw raiseError('SCHEMATIC_NO_SITE', firstFailure.message);
+        inspection.check();
+        scanContext.check();
+        const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots),
+            complete: true, columns: Object.freeze(ground.columns), foundation,
+            dirt, bounds, tracker: inspection.tracker });
+        return Object.freeze({ dx: 0, dy: candidateOrigin.y - source.origin.y, dz: 0, obstructions: missing,
+            complete: true, site });
+    };
+    return Object.freeze({ origin: source.origin, maxY, evaluate });
 }
 
 function freshSnapshot(position, inspection) {

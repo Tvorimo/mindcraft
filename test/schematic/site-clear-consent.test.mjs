@@ -213,6 +213,24 @@ test('clearing consent and clearSite never authorize a destructive rebuild', asy
     assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
 });
 
+test('the common destructive preflight rejects hazards before either consent lifecycle runs', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('0,64,0', block('chest'));
+    f.world.set('20,79,20', block('stone'));
+    let clearPrompts = 0;
+    let demolitionPrompts = 0;
+
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, clearSite: true, destructiveIntent: false,
+        requestClearConsent: () => { clearPrompts++; return true; },
+        requestDestructiveConsent: () => { demolitionPrompts++; return true; },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(clearPrompts, 0);
+    assert.equal(demolitionPrompts, 0);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
 test('destructive human approval is separate, one-shot, and applies only to the current attempt', async () => {
     const f = fixture();
     f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
