@@ -65,6 +65,15 @@ test('default stepped offsets are deterministic, circular, nearest-first and fir
     assert.equal(f.writes(), 0);
 });
 
+test('clearing with horizontal search disabled inspects only the requested origin', async () => {
+    const f = fixture(1, new Map([['0,64,0', block('poppy')]]));
+    await assert.rejects(planClearingSchematicSite(f.bot, f.schematic,
+        options({ radius: 1, strategy: 'all', threshold: 1, horizontalSearch: false })),
+    { code: 'SCHEMATIC_NO_SITE' });
+    assert.deepEqual(f.reads, ['0,64,0']);
+    assert.equal(f.writes(), 0);
+});
+
 test('all and bisect sampling preserve deterministic distance and midpoint ties', () => {
     assert.deepEqual(clearingCandidateOffsets({ radius: 1, strategy: 'all' }).map(({ dx, dz }) => [dx, dz]),
         [[0, 0], [-1, 0], [0, -1], [0, 1], [1, 0]]);

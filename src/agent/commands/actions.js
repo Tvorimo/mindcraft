@@ -1140,7 +1140,8 @@ export const actionsList = [
                     placementOptions: build.resolvedPlacement,
                     ...(selectionSnapshot ? { selectionSnapshot } : {}),
                     selectedGridOrigin: selectionSnapshot?.gridOrigin,
-                    planOptions: { search: search === true, radius: build.resolvedPlacement.radius,
+                    planOptions: { search: search === true, horizontalSearch: search === true,
+                        radius: build.resolvedPlacement.radius,
                         strategy: build.resolvedPlacement.strategy, step: build.resolvedPlacement.step,
                         selection: build.resolvedPlacement.selection, bisectDepth: build.resolvedPlacement.bisectDepth },
                     destructiveIntent: !selectionSnapshot && build.resolvedPlacement.mode === 'destructive' &&

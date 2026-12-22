@@ -226,6 +226,18 @@ test('grading read allowance is shared with earlier tiers and later candidate or
     assert.equal(f.reads.length, 4, 'grading allowance must cap aggregate finder reads rather than reset per candidate');
 });
 
+test('grading allowance above the shared ceiling is capped instead of aborting discovery', async () => {
+    const f = fixture();
+    const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
+        options: 1, maxTier: 'grading', gradingMaxReads: 300_000,
+    }));
+
+    assert.equal(result.status, 'found');
+    assert.equal(result.candidates[0].recommendedMode, 'delicate');
+    assert.equal(f.scanContext.maxWorldReads, 250_000);
+    assert.equal(result.truncation, null);
+});
+
 test('minimum spacing compares horizontal origins across clearing-search and vertically shifted raise tiers', async () => {
     const f = fixture({ originBlock: 'dirt' });
     f.bot.entity.position = new Vec3(10.5, 65, 10.5);

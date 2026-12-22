@@ -242,6 +242,27 @@ test('registered direct builds route policy search through the shared planner', 
     });
 });
 
+test('registered clearing build does not relocate when horizontal search is disabled', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        fixture.world.set('0,64,0', { name: 'dirt', stateId: 3, position: new TestVec3(0, 64, 0),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        fixture.world.set('-1,63,0', { name: 'stone', stateId: 1, position: new TestVec3(-1, 63, 0),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        const agent = fakeAgent(fixture.bot, root);
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall',
+            mode: 'clearing', radius: 1, strategy: 'all', search: false });
+
+        assert.equal(command.error, undefined);
+        const result = await executeCommand(agent, command);
+
+        assert.match(result, /Schematic build failed:/);
+        assert.equal(fixture.world.get('0,64,0')?.name, 'dirt', 'the requested origin obstruction remains untouched');
+        assert.equal(fixture.world.has('-1,64,0'), false, 'disabled search must not build at a nearby valid site');
+        assert.equal(fixture.placements, 0);
+    });
+});
+
 test('remembered destructive discovery remains advisory until separate explicit consent', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot();

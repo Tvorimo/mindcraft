@@ -80,10 +80,10 @@ export function createSchematicScanContext(bot, {
         check,
         enableSnapshotReuse() { reuseSnapshots = true; },
         constrainWorldReads(limit) {
-            if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_WORLD_READS) {
-                throw new RangeError('shared world-read allowance must be a positive integer within the runtime maximum');
+            if (!Number.isSafeInteger(limit) || limit < 1) {
+                throw new RangeError('shared world-read allowance must be a positive safe integer');
             }
-            readAllowance = Math.min(readAllowance, limit);
+            readAllowance = Math.min(readAllowance, limit, MAX_WORLD_READS);
             return readAllowance;
         },
         async readBlock(Vec3Class, position, { readCeiling = maxWorldReads } = {}) {
@@ -228,6 +228,7 @@ export async function planClearingSchematicSite(bot, schematic, {
     step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
     bisectDepth = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
     selection = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.selection,
+    search = true, horizontalSearch = search,
     attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
     now = () => performance.now(), yieldControl = defaultYield,
     maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS,
@@ -253,8 +254,10 @@ export async function planClearingSchematicSite(bot, schematic, {
         attemptIdentity, isInterrupted, now, yieldControl, maxWorldReads, maxDurationMs,
     });
     const identity = context.identity;
-    const candidatesTotal = clearingCandidateOffsets({ radius, step, strategy, bisectDepth }).length;
-    const candidates = generateCandidateOrigins({ origin: plan.origin, scopes: ['origin', 'disk'], radius, step, strategy, bisectDepth });
+    const effectiveRadius = horizontalSearch ? radius : 0;
+    const candidatesTotal = clearingCandidateOffsets({ radius: effectiveRadius, step, strategy, bisectDepth }).length;
+    const candidates = generateCandidateOrigins({ origin: plan.origin,
+        scopes: horizontalSearch ? ['origin', 'disk'] : ['origin'], radius: effectiveRadius, step, strategy, bisectDepth });
     let firstUnsafe;
     let incumbent = null;
     let candidatesVisited = 0;

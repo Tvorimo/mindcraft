@@ -134,6 +134,21 @@ test('grading read allowance remains cumulative across candidate evaluations sha
     assert.equal(f.edits.length, 0);
 });
 
+test('grading evaluator accepts a configured allowance above the shared read ceiling', async () => {
+    const f = fixture([63]);
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'grading', Vec3Class: Vec3, scanContext, now: () => 0, yieldControl: async () => {},
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 300_000, gradingMaxEdits: 128,
+        validateDigTool: () => true,
+    });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(scanContext.maxWorldReads, 250_000);
+    assert.equal(candidate.search.reads, scanContext.stats.reads);
+    assert.deepEqual(f.edits, []);
+});
+
 test('grading fixes X/Z/elevation and orders cuts and stable fills deterministically', async () => {
     const f = fixture([65, 63, 61]);
     const result = await executeSchematic(f.bot, f.schematic, f.common);
