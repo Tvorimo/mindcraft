@@ -22,15 +22,21 @@ const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
 
-function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false } = {}) {
+function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false, shoppingSummary = null } = {}) {
     const palette = compound('Palette', airMargins
         ? [tag(3, 'minecraft:air', int(0)), tag(3, 'minecraft:stone', int(1))]
         : [tag(3, 'minecraft:stone', int(0))]);
     const blockData = new Array(width * height * depth).fill(0);
     if (airMargins) blockData[Math.floor(blockData.length / 2)] = 1;
+    const metadata = shoppingSummary === null ? [] : [compound('Metadata', [compound('MindcraftShoppingList', [
+        tag(3, 'SchemaVersion', int(1)), tag(8, 'TargetVersion', string('1.21.6')),
+        tag(3, 'DataVersion', int(1234)), tag(9, 'Entries', concat(byte(10), int(shoppingSummary.length),
+            ...shoppingSummary.map(({ state, count }) => concat(
+                tag(8, 'State', string(state)), tag(3, 'Count', int(count)), byte(0))))),
+    ])])];
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
         tag(2, 'Width', short(width)), tag(2, 'Height', short(height)), tag(2, 'Length', short(depth)),
-        tag(3, 'PaletteMax', int(airMargins ? 2 : 1)), palette, byteArray('BlockData', blockData)]);
+        tag(3, 'PaletteMax', int(airMargins ? 2 : 1)), palette, byteArray('BlockData', blockData), ...metadata]);
 }
 
 class TestVec3 extends Vec3 {
@@ -40,10 +46,11 @@ class TestVec3 extends Vec3 {
 
 function makeBot({ interruptFirstPlacement = false } = {}) {
     const air = { name: 'air', stateId: 0, states: [], schematicStates: [{ stateId: 0, properties: {} }] };
-    const stone = { name: 'stone', stateId: 1, states: [], schematicStates: [{ stateId: 1, properties: {} }] };
+    const stone = { name: 'stone', stateId: 1, states: [], drops: [1], schematicStates: [{ stateId: 1, properties: {} }] };
     const shortGrass = { name: 'short_grass', stateId: 2, states: [], schematicStates: [{ stateId: 2, properties: {} }] };
-    const registry = { version: { dataVersion: 1234 }, blocksByName: { air, stone, short_grass: shortGrass },
-        blocksByStateId: { 0: air, 1: stone, 2: shortGrass } };
+    const stoneItem = { id: 1, name: 'stone' };
+    const registry = { version: { dataVersion: 1234 }, items: [undefined, stoneItem], itemsByName: { stone: stoneItem },
+        blocksByName: { air, stone, short_grass: shortGrass }, blocksByStateId: { 0: air, 1: stone, 2: shortGrass } };
     const world = new Map();
     const key = (position) => `${position.x},${position.y},${position.z}`;
     const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : name === 'short_grass' ? 2 : 0, position,
@@ -256,7 +263,7 @@ test('a stale startup snapshot cannot remove a journal published by another proc
     });
 });
 
-test('build action exposes named placement metadata and remembers the validated selected minimum', async (t) => {
+test('build action keeps full placement behavior when valid shopping metadata is present', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot();
         fixture.world.set('4,63,-2', { name: 'stone', stateId: 1, position: new TestVec3(4, 63, -2),
@@ -280,7 +287,7 @@ test('build action exposes named placement metadata and remembers the validated 
         const partial = buildCommand('!buildSchematic', { pack: 'p', name: 'n', x: 1 });
         assert.match(partial.error, /requires all coordinate parameters together/);
         assert.match(buildCommand('!buildSchematic', { pack: 'p', name: 'n', x: Infinity, y: 0, z: 0 }).error, /must be finite/);
-    });
+    }, syntheticSchematic({ shoppingSummary: [{ state: 'minecraft:stone', count: 1 }] }));
 });
 
 test('explicit continue action uses remembered selection and asks once after read-only analysis', async (t) => {

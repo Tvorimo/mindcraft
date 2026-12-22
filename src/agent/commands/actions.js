@@ -10,7 +10,7 @@ import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USE
 import { discoverSchematics, selectSchematic } from '../library/schematic/catalog.js';
 import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.js';
 import { readValidatedSchematicTree } from '../library/schematic/readers.js';
-import { createActiveRegistryAdapter, previewSchematicMaterials } from '../library/schematic/registry.js';
+import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
@@ -115,6 +115,15 @@ async function readSchematicFile(filePath) {
     } finally {
         await file.close();
     }
+}
+
+async function loadValidatedSchematic(agent, pack, name, format, version) {
+    const catalog = await discoverSchematics();
+    const entry = selectSchematic(catalog, { pack, name, version, ...(format ? { format } : {}) });
+    const registry = createActiveRegistryAdapter(agent.bot);
+    const parsed = await parseBoundedNbt(await readSchematicFile(entry.path), 'big');
+    const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    return { catalog, entry, registry, validated };
 }
 
 function eligibleSchematicInterruption(bot) {
@@ -250,11 +259,7 @@ async function prepareSchematicBuild(agent, pack, name, format, clearSite = fals
         await memory.delete(memoryIdentity);
     }
 
-    const catalog = await discoverSchematics();
-    const entry = selectSchematic(catalog, { pack, name, version, ...(format ? { format } : {}) });
-    const registry = createActiveRegistryAdapter(bot);
-    const parsed = await parseBoundedNbt(await readSchematicFile(entry.path), 'big');
-    const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    const { catalog, entry, registry, validated } = await loadValidatedSchematic(agent, pack, name, format, version);
     const schematic = validatedToSchematic(validated, registry, origin, operations);
     const options = Object.freeze({ pack, name, version, release: entry.version, format: entry.format,
         origin, orientation, mode: resolvedPlacement.mode });
@@ -269,10 +274,17 @@ async function prepareSchematicBuild(agent, pack, name, format, clearSite = fals
     return build;
 }
 
-function renderSurvivalMaterialPreview(agent, build) {
+function readInventorySnapshot(agent) {
     const inventoryItems = typeof agent.bot.inventory?.items === 'function' ? agent.bot.inventory.items() : null;
     if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new Error('connected bot inventory stack API returned an invalid snapshot');
-    const preview = previewSchematicMaterials(build.schematic, build.registry, inventoryItems);
+    return inventoryItems;
+}
+
+function renderSurvivalMaterialPreview(agent, build, preview, inventoryItems) {
+    if (preview === undefined) {
+        inventoryItems ??= readInventorySnapshot(agent);
+        preview = previewSchematicMaterials(build.schematic, build.registry, inventoryItems);
+    }
     const lines = [`Survival material preview for ${build.pack}/${build.name}@${build.version} (non-destructive; not a guarantee of obtainability or placement):`];
     if (preview.items.length === 0) lines.push('- No fully verified gatherable item requirements.');
     for (const item of preview.items) {
@@ -803,8 +815,28 @@ export const actionsList = [
         },
         perform: runAsAction(async (agent, pack, name, format) => {
             try {
-                const build = await prepareSchematicBuild(agent, pack, name, format);
-                skills.log(agent.bot, renderSurvivalMaterialPreview(agent, build));
+                const bot = agent.bot;
+                const version = bot.version;
+                const origin = resolveTargetOrigin(bot, [undefined, undefined, undefined]);
+                const orientation = normalizeOrientation(undefined);
+                const { catalog, entry, registry, validated } = await loadValidatedSchematic(agent, pack, name, format, version);
+                let schematic;
+                let inventoryItems;
+                let preview;
+                if (validated.shoppingList) {
+                    inventoryItems = readInventorySnapshot(agent);
+                    preview = previewSchematicShoppingList(validated.shoppingList, registry, inventoryItems);
+                }
+                if (preview === undefined || preview === null) {
+                    const operations = orientation === 'east' ? ['rotate90'] : orientation === 'south' ? ['rotate180'] :
+                        orientation === 'west' ? ['rotate270'] : [];
+                    schematic = validatedToSchematic(validated, registry, origin, operations);
+                    inventoryItems ??= readInventorySnapshot(agent);
+                    preview = previewSchematicMaterials(schematic, registry, inventoryItems);
+                }
+                const build = { pack, name, version, registry, schematic,
+                    catalogWarnings: catalog.warnings, readerWarnings: validated.warnings };
+                skills.log(agent.bot, renderSurvivalMaterialPreview(agent, build, preview, inventoryItems));
             } catch (error) {
                 const message = `Schematic material preview failed: ${error.message}`;
                 skills.log(agent.bot, message);

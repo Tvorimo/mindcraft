@@ -22,6 +22,8 @@ NBT input is copied into bounded private bytes before decoding. Reads enforce ex
 
 Transforms use the connected bot's registry and preserve the complete grid, including air. Directional properties are transformed only when their semantics are known. Sponge `Offset` and optional `Metadata.MindcraftAnchor` are composed once; an authored anchor pivots the declared grid at the requested target, otherwise the target is the declared grid minimum.
 
+Survival material preview can use an optional compiler shopping summary only after bounded parsing, exact release/DataVersion and active-registry checks, and exact comparison with the validated block-state frequencies. A fully resolvable summary compares aggregated inventory quantities before cell expansion; absent, malformed, stale, or unresolvable summaries fall back to scanning the complete validated grid without mixing partial summary counts. This optimization applies to preview only: builds continue to expand and transform the full grid and retain the existing ownership and placement checks. Summary counts describe the compiler's selected target, including synthetic targets; they do not make a synthetic release a supported or Java-compatible build target.
+
 ## Planning, mutation, and safety boundaries
 
 Placement modes have distinct planning rules, documented for operators in the [player guide](USER_GUIDE.md). Planning and preflight validate a complete declared volume before mutation; read-only site selection does not itself modify the world. The executor rechecks relevant world state before edits and verifies resulting state. Work stops on interruption, changed world identity, incomplete inspection, or failed postconditions; uncertain partial work is reported, not automatically rolled back or retried.

@@ -57,16 +57,51 @@ function describeState(cell) {
     return `${cell.name}${properties.length ? `[${properties.map(([key, value]) => `${key}=${value}`).join(',')}]` : ''}`;
 }
 
-/**
- * Preview simple, registry-proven survival item requirements without modifying
- * the schematic, inventory, or world. Variant and multipart consumption is
- * unresolved unless the active registry proves the one-state/one-drop case.
- */
-export function previewSchematicMaterials(schematic, adapter, inventoryItems) {
-    if (!isActiveRegistryAdapter(adapter)) throw new TypeError('active registry adapter required');
-    if (!schematic || !Array.isArray(schematic.cells)) throw new TypeError('schematic cells required');
-    if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new TypeError('inventory item snapshot must be an array or unavailable');
+function resolveCellMaterial(cell, adapter) {
+    if (!cell || typeof cell.name !== 'string' || SCHEMATIC_AIR.has(cell.name)) return { air: true };
+    const unresolved = (reason) => ({ unresolved: { state: describeState(cell), reason } });
+    const definition = adapter.getBlockByName(cell.name);
+    const states = definition?.schematicStates;
+    const canonical = Array.isArray(states) ? states.find((candidate) => candidate?.stateId === cell.stateId &&
+        sameProperties(candidate.properties, cell.properties)) : undefined;
+    if (!definition || definition.name !== cell.name || !canonical || adapter.getBlockByStateId(cell.stateId) !== definition) {
+        return unresolved('active canonical block state is unavailable');
+    }
+    if (states.length !== 1 || Object.keys(canonical.properties ?? {}).length !== 0) {
+        return unresolved('variant or multipart consumption is not proven by the active registry');
+    }
+    if (!Array.isArray(definition.drops) || definition.drops.length !== 1) {
+        return unresolved('a single gatherable item drop is not proven by the active registry');
+    }
+    const itemId = definition.drops[0];
+    const item = Number.isSafeInteger(itemId) ? adapter.registry.items?.[itemId] : undefined;
+    if (!item || item.id !== itemId || typeof item.name !== 'string' || adapter.registry.itemsByName?.[item.name] !== item ||
+        item.name !== cell.name) {
+        return unresolved('drop identity does not prove the exact placement inventory item');
+    }
+    return { itemId };
+}
 
+function parseSummaryState(rawState, adapter) {
+    if (typeof rawState !== 'string') return null;
+    const match = /^minecraft:([a-z0-9_./-]+)(?:\[([a-z0-9_]+=[a-z0-9_]+(?:,[a-z0-9_]+=[a-z0-9_]+)*)\])?$/.exec(rawState);
+    if (!match) return null;
+    const properties = Object.create(null);
+    if (match[2]) {
+        for (const pair of match[2].split(',')) {
+            const [key, value] = pair.split('=');
+            if (Object.hasOwn(properties, key)) return null;
+            properties[key] = value;
+        }
+    }
+    const name = match[1];
+    const definition = adapter.getBlockByName(name);
+    const canonical = definition?.schematicStates?.find((candidate) => sameProperties(candidate?.properties, properties));
+    if (!canonical) return null;
+    return { name, stateId: canonical.stateId, properties };
+}
+
+function aggregateRequirements(requirements, adapter, inventoryItems) {
     const registry = adapter.registry;
     const availableById = new Map();
     for (const stack of inventoryItems ?? []) {
@@ -79,37 +114,14 @@ export function previewSchematicMaterials(schematic, adapter, inventoryItems) {
 
     const requiredById = new Map();
     const unresolvedByState = new Map();
-    const unresolved = (cell, reason) => {
-        const state = describeState(cell);
-        unresolvedByState.set(state, { state, reason });
-    };
-
-    for (const cell of schematic.cells) {
-        if (!cell || typeof cell.name !== 'string' || SCHEMATIC_AIR.has(cell.name)) continue;
-        const definition = adapter.getBlockByName(cell.name);
-        const states = definition?.schematicStates;
-        const canonical = Array.isArray(states) ? states.find((candidate) => candidate?.stateId === cell.stateId &&
-            sameProperties(candidate.properties, cell.properties)) : undefined;
-        if (!definition || definition.name !== cell.name || !canonical || adapter.getBlockByStateId(cell.stateId) !== definition) {
-            unresolved(cell, 'active canonical block state is unavailable');
+    for (const { cell, count } of requirements) {
+        const resolved = resolveCellMaterial(cell, adapter);
+        if (resolved.air) continue;
+        if (resolved.unresolved) {
+            unresolvedByState.set(resolved.unresolved.state, resolved.unresolved);
             continue;
         }
-        if (states.length !== 1 || Object.keys(canonical.properties ?? {}).length !== 0) {
-            unresolved(cell, 'variant or multipart consumption is not proven by the active registry');
-            continue;
-        }
-        if (!Array.isArray(definition.drops) || definition.drops.length !== 1) {
-            unresolved(cell, 'a single gatherable item drop is not proven by the active registry');
-            continue;
-        }
-        const itemId = definition.drops[0];
-        const item = Number.isSafeInteger(itemId) ? registry.items?.[itemId] : undefined;
-        if (!item || item.id !== itemId || typeof item.name !== 'string' || registry.itemsByName?.[item.name] !== item ||
-            item.name !== cell.name) {
-            unresolved(cell, 'drop identity does not prove the exact placement inventory item');
-            continue;
-        }
-        requiredById.set(itemId, (requiredById.get(itemId) ?? 0) + 1);
+        requiredById.set(resolved.itemId, (requiredById.get(resolved.itemId) ?? 0) + count);
     }
 
     const items = [...requiredById.entries()].sort(([left], [right]) => left - right).map(([itemId, required]) => {
@@ -118,4 +130,33 @@ export function previewSchematicMaterials(schematic, adapter, inventoryItems) {
             shortfall: available === null ? null : Math.max(0, required - available) };
     });
     return { items, unresolved: [...unresolvedByState.values()].sort((left, right) => left.state.localeCompare(right.state)) };
+}
+
+/**
+ * Preview simple, registry-proven survival item requirements without modifying
+ * the schematic, inventory, or world. Variant and multipart consumption is
+ * unresolved unless the active registry proves the one-state/one-drop case.
+ */
+export function previewSchematicMaterials(schematic, adapter, inventoryItems) {
+    if (!isActiveRegistryAdapter(adapter)) throw new TypeError('active registry adapter required');
+    if (!schematic || !Array.isArray(schematic.cells)) throw new TypeError('schematic cells required');
+    if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new TypeError('inventory item snapshot must be an array or unavailable');
+
+    return aggregateRequirements(schematic.cells.map((cell) => ({ cell, count: 1 })), adapter, inventoryItems);
+}
+
+/** Resolve an already validated compiler summary; null means the caller must use the complete grid scanner. */
+export function previewSchematicShoppingList(shoppingList, adapter, inventoryItems) {
+    if (!isActiveRegistryAdapter(adapter)) throw new TypeError('active registry adapter required');
+    if (inventoryItems !== null && !Array.isArray(inventoryItems)) throw new TypeError('inventory item snapshot must be an array or unavailable');
+    if (!shoppingList || !Array.isArray(shoppingList.entries)) return null;
+    const requirements = [];
+    for (const entry of shoppingList.entries) {
+        if (!entry || !Number.isSafeInteger(entry.count) || entry.count <= 0) return null;
+        const cell = parseSummaryState(entry.state, adapter);
+        if (!cell) return null;
+        requirements.push({ cell, count: entry.count });
+    }
+    const preview = aggregateRequirements(requirements, adapter, inventoryItems);
+    return preview.unresolved.length === 0 ? preview : null;
 }
