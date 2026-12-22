@@ -286,6 +286,10 @@ function parseNaturalSelector(tokens, { action, requestedCount }) {
 }
 
 function parseNaturalBody(body) {
+    const trimmed = body.trim();
+    const finderQuestion = /^(?:(?:could you please)\s+)?(?:where can you build|find|check)\b/i.test(trimmed) &&
+        trimmed.endsWith('?') && !trimmed.endsWith('??');
+    if (finderQuestion) body = trimmed.slice(0, -1);
     if (hasForbiddenSyntax(body)) return error('quotes, control characters, programming punctuation, and command fragments are not supported.');
     const tokens = body.trim().split(/\s+/).filter(Boolean);
     if (!tokens.length) return error('request is incomplete.');

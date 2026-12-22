@@ -71,6 +71,33 @@ test('commented settings reference defaults agree with the placement resolver', 
     }
 });
 
+test('player and developer guides separate preparation policies from opt-in horizontal search', async () => {
+    const [playerGuide, developerGuide] = await Promise.all([
+        readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8'),
+        readFile(new URL('../../schematics/README.md', import.meta.url), 'utf8'),
+    ]);
+    const searchModifier = /Horizontal search is an opt-in modifier for direct builds and composes with all five preparation policies\./;
+
+    for (const [guideName, guide] of [['player guide', playerGuide], ['developer guide', developerGuide]]) {
+        assert.match(guide, searchModifier, `${guideName} should define horizontal search as opt-in and composable`);
+        for (const policy of ['delicate', 'clearing', 'raise', 'grading', 'destructive']) {
+            assert.match(guide, new RegExp(`\\b${policy}\\b`), `${guideName} should document ${policy}`);
+        }
+        assert.match(guide, /natural `nearby` or registered-action `search=true`/,
+            `${guideName} should document both player and action opt-ins`);
+    }
+    assert.match(playerGuide, /`threshold` 1–4097 is specific to clearing/,
+        'clearing-only threshold must not be presented as a global search control');
+    assert.match(playerGuide, /without the separate horizontal-search modifier it evaluates only the requested origin/,
+        'grading should not be documented as inherently fixed-origin when search is opted in');
+    assert.doesNotMatch(playerGuide, /Clearing search assignments require `clearing` mode/,
+        'horizontal-search assignments must not be restricted to the clearing policy');
+    assert.doesNotMatch(playerGuide, /Clearing — a level site with nearby horizontal alternatives/,
+        'nearby clearing alternatives must not appear automatic for direct builds');
+    assert.match(developerGuide, /same modifier can accompany delicate, clearing, raise, or destructive/,
+        'developer guidance should explicitly show search composition beyond grading');
+});
+
 test('each setting resolves to its corresponding effective option and records its source', () => {
     const configured = {
         schematic_placement_mode: 'clearing',

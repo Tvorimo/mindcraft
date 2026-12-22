@@ -233,14 +233,18 @@ test('player finder and remembered-option bang commands use registered named-par
         runUserCommand: (...args) => { dispatches.push(args); },
     });
 
+    assert.equal(await agent.handleMessage('player', 'Andy, where can you build pack1/04_pagoda?'), true);
+    assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: '04_pagoda' });
+    assert.equal(dispatches[0][1].commandName, '!findSchematicSite');
+
     assert.equal(await agent.handleMessage('player', '!findSchematicSite pack1 04_pagoda east options=3 maxTier=destructive'), true);
-    assert.deepEqual(dispatches[0][1].params, {
+    assert.deepEqual(dispatches[1][1].params, {
         pack: 'pack1', name: '04_pagoda', orientation: 'east', options: 3, maxTier: 'destructive',
     });
     assert.equal(await agent.handleMessage('player', '!buildSchematic option=2'), true);
-    assert.deepEqual(dispatches[1][1].params, { option: 2 });
-    assert.equal(dispatches[0][1].commandName, '!findSchematicSite');
-    assert.equal(dispatches[1][1].commandName, '!buildSchematic');
+    assert.deepEqual(dispatches[2][1].params, { option: 2 });
+    assert.equal(dispatches[1][1].commandName, '!findSchematicSite');
+    assert.equal(dispatches[2][1].commandName, '!buildSchematic');
 });
 
 test('chat addressed to another known bot is not dispatched locally', async (t) => {
@@ -323,6 +327,7 @@ test('contradictions, duplicate assignments, malformed coordinates, and unsuppor
         'Andy, build pack1/04_pagoda clear grass and demolish and rebuild',
         'Andy, find 2 spots for pack1/04_pagoda options=3',
         'Andy, find pack1/04_pagoda maxTier=grading including demolition',
+        'Andy, where can you build pack1/04_pagoda??',
         'Andy, build pack1/04_pagoda facing east rotated south',
         'Andy, build pack1/04_pagoda at 1 2',
         'Andy, build pack1/04_pagoda at x=1 y=2 z=Infinity',
