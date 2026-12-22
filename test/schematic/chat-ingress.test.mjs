@@ -178,7 +178,7 @@ test('chat ingress dispatches one normalized action and terminally refuses malfo
         shut_up: false,
         self_prompter: { isActive: () => false, shouldInterrupt: () => false },
         routeResponse: (...args) => responses.push(args),
-        runUserCommand: async (...args) => dispatches.push(args),
+        runUserCommand: (...args) => dispatches.push(args),
     });
 
     assert.equal(await agent.handleMessage('player', 'Andy, build pack1/04_pagoda clearing facing east'), true);
@@ -216,7 +216,7 @@ test('chat addressed to another known bot is not dispatched locally', async (t) 
         name: 'Andy',
         shut_up: false,
         self_prompter: { isActive: () => false, shouldInterrupt: () => false },
-        runUserCommand: async () => { dispatches++; },
+        runUserCommand: () => { dispatches++; },
         routeResponse: () => assert.fail('other-bot-addressed input must not respond locally'),
     });
 
@@ -228,4 +228,87 @@ test('model JSON command blocks remain on the existing named-parameter path', ()
     const parsed = parseCommandBlock('```json\n{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"clearing","orientation":"east"}}\n```');
     assert.equal(parsed.commandName, '!buildSchematic');
     assert.deepEqual(parsed.params, { pack: 'pack1', name: '04_pagoda', mode: 'clearing', orientation: 'east' });
+});
+
+test('natural finder, prefix, selection, and continuation phrases normalize to named actions', () => {
+    assert.deepEqual(parse('Andy, find a spot for 04 of pack1 facing east'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', prefix: '04', orientation: 'east' },
+    });
+    assert.deepEqual(parse('Andy, build schematic #02 from pack1'), {
+        kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', prefix: '02' },
+    });
+    assert.deepEqual(parse('Andy, where can you build pack1/04_pagoda'), {
+        kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: '04_pagoda' },
+    });
+    assert.deepEqual(parse('Andy, find 3 spots for 04 of pack1'), {
+        kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', prefix: '04', options: 3 },
+    });
+    assert.deepEqual(parse('Andy, check 3 places for pack1/04_pagoda including demolition'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', name: '04_pagoda', options: 3, maxTier: 'destructive' },
+    });
+    assert.deepEqual(parse('!findSchematicSite pack1 04_pagoda east options=3 maxTier=destructive'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', name: '04_pagoda', orientation: 'east', options: 3, maxTier: 'destructive' },
+    });
+    for (const [message, index] of [
+        ['Andy, build option 2', 2], ['Andy, use spot 2', 2], ['Andy, go with #2', 2], ['!buildSchematic option=2', 2],
+    ]) assert.deepEqual(parse(message), {
+        kind: 'request', commandName: '!buildSchematic', params: { option: index },
+    }, message);
+    for (const message of ['Andy, continue building', 'Andy, resume the build', 'Andy, finish the schematic']) {
+        assert.deepEqual(parse(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);
+    }
+});
+
+test('natural intent tables parse policy, search, orientation, coordinate, and anchored filler phrases', () => {
+    assert.deepEqual(parse('Andy, could you please find a cozy cottage pack1/04_pagoda nearby around here rotated south'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', name: '04_pagoda', search: true, orientation: 'south' },
+    });
+    assert.deepEqual(parse('Andy, find a flat spot for 04 of pack1 grade the slope to the north at 120 64 -30'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', prefix: '04', maxTier: 'grading', search: true, orientation: 'north', x: 120, y: 64, z: -30 },
+    });
+    assert.deepEqual(parse('Andy, build pack1/04_pagoda without clearing at x=120 y=64 z=-30'), {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: '04_pagoda', mode: 'delicate', x: 120, y: 64, z: -30 },
+    });
+    assert.deepEqual(parse('Andy, build a cozy cottage pack1/04_pagoda please'), {
+        kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: '04_pagoda' },
+    });
+    assert.equal(parse('Andy, build a cozy cottage').kind, 'error', 'filler cannot replace the required selector anchor');
+});
+
+test('contradictions, duplicate assignments, malformed coordinates, and unsupported tails refuse terminally', () => {
+    for (const malformed of [
+        'Andy, build pack1/04_pagoda clear grass grade the slope',
+        'Andy, find 2 spots for pack1/04_pagoda options=3',
+        'Andy, find pack1/04_pagoda maxTier=grading including demolition',
+        'Andy, build pack1/04_pagoda facing east rotated south',
+        'Andy, build pack1/04_pagoda at 1 2',
+        'Andy, build pack1/04_pagoda at x=1 y=2 z=Infinity',
+        'Andy, find 6 spots for pack1/04_pagoda',
+        'Andy, find pack1/04_pagoda unsupported',
+        'Andy, build option 2 at 1 2 3',
+        '!findSchematicSite pack1 04_pagoda options=2 options=3',
+        '!buildSchematic option=0',
+    ]) assert.equal(parse(malformed).kind, 'error', malformed);
+});
+
+test('natural finder routing preserves other-bot ownership and malformed requests never dispatch', async (t) => {
+    assert.deepEqual(parse('Alex, find 3 spots for 04 of pack1'), { kind: 'other-bot' });
+    const dispatches = [];
+    const responses = [];
+    const agent = Object.assign(Object.create(Agent.prototype), {
+        name: 'Andy', shut_up: false,
+        self_prompter: { isActive: () => false, shouldInterrupt: () => false },
+        routeResponse: (...args) => responses.push(args),
+        runUserCommand: (...args) => dispatches.push(args),
+    });
+    assert.equal(await agent.handleMessage('player', 'Andy, find 6 spots for pack1/04_pagoda'), false);
+    assert.equal(dispatches.length, 0);
+    assert.equal(responses.length, 1);
+    assert.match(responses[0][1], /Schematic request refused/);
 });
