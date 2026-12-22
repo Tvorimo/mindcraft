@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from './placement-options.js';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeBalancedSiteMismatch, schematicCellMatches,
     selectedSchematicPosition, snapshotSchematicPlan } from './site-validation.js';
@@ -118,7 +119,12 @@ function bisectOffsets(radius, step, bisectDepth) {
 }
 
 /** Deterministic circular offsets for the selected strategy, with stable distance/X/Z ties. */
-export function balancedCandidateOffsets({ radius = 4, step = 2, strategy = 'stepped', bisectDepth = 2 } = {}) {
+export function balancedCandidateOffsets({
+    radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
+    step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
+    strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy,
+    bisectDepth = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
+} = {}) {
     assertGenerationOptions({ radius, step, strategy, bisectDepth });
     if (strategy === 'all') return Object.freeze(allOffsets(radius));
     if (strategy === 'stepped') return Object.freeze(steppedOffsets(radius, step));
@@ -134,8 +140,13 @@ function limits(maxWorldReads, maxDurationMs) {
 
 /** Read-only balanced site search. No block edits are exposed or performed here. */
 export async function planBalancedSchematicSite(bot, schematic, {
-    Vec3Class, radius = 4, threshold = 9, strategy = 'stepped', step = 2, bisectDepth = 2,
-    selection = 'first_valid',
+    Vec3Class,
+    radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
+    threshold = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.threshold,
+    strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy,
+    step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
+    bisectDepth = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
+    selection = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.selection,
     attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
     now = () => performance.now(), yieldControl = defaultYield,
     maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS,

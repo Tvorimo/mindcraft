@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { balancedCandidateOffsets, balancedPlannerLimits, planBalancedSchematicSite } from '../../src/agent/library/schematic/planner.js';
+import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
 import { revalidateBalancedSchematicSite } from '../../src/agent/library/schematic/site-validation.js';
 
 class Vec3 {
@@ -44,6 +45,12 @@ const options = (extra = {}) => ({ Vec3Class: Vec3, now: () => 0, yieldControl: 
 
 test('default stepped offsets are deterministic, circular, nearest-first and first-valid wins', async () => {
     const offsets = balancedCandidateOffsets();
+    assert.deepEqual(offsets, balancedCandidateOffsets({
+        radius: DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
+        step: DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
+        strategy: DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy,
+        bisectDepth: DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
+    }));
     assert.deepEqual(offsets.slice(0, 5).map(({ dx, dz }) => [dx, dz]), [[0, 0], [-2, 0], [0, -2], [0, 2], [2, 0]]);
     assert.ok(offsets.every(({ dx, dz }) => dx * dx + dz * dz <= 16 && dx % 2 === 0 && dz % 2 === 0));
 
