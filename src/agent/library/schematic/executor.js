@@ -112,6 +112,7 @@ async function executeSchematicMode(bot, schematic, {
     isInterrupted = () => Boolean(bot?.interrupt_code),
     isTemporaryInterruption = () => false,
     continuationCandidate = null,
+    selectionSnapshot = null,
     validateContinuationSupport = null,
     onSiteSelected = null,
     now,
@@ -208,6 +209,31 @@ async function executeSchematicMode(bot, schematic, {
                 ((mode === 'delicate' || mode === 'raise' || mode === 'destructive' || mode === 'grading') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
                 (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete candidate at the selected mode origin can be executed');
+            }
+            if (selectionSnapshot) {
+                const expectedPlan = selectionSnapshot.plan;
+                const expectedSnapshots = selectionSnapshot.snapshots;
+                const sameSnapshotList = (expected, actual) => Array.isArray(expected) && Array.isArray(actual) &&
+                    expected.length === actual.length && expected.every((snapshot, index) => snapshot &&
+                        sameSnapshot(snapshot, actual[index]) && snapshot.position?.x === actual[index].position?.x &&
+                        snapshot.position?.y === actual[index].position?.y && snapshot.position?.z === actual[index].position?.z);
+                if (!expectedPlan || !Array.isArray(expectedSnapshots) ||
+                    expectedPlan.origin.x !== candidate.site.plan.origin.x ||
+                    expectedPlan.origin.y !== candidate.site.plan.origin.y ||
+                    expectedPlan.origin.z !== candidate.site.plan.origin.z ||
+                    !sameSnapshotList(expectedSnapshots, candidate.site.snapshots) ||
+                    (selectionSnapshot.inspection && !sameSnapshotList(selectionSnapshot.inspection, candidate.site.inspection)) ||
+                    (selectionSnapshot.footing && (!candidate.site.footing ||
+                        !sameSnapshot(selectionSnapshot.footing, candidate.site.footing))) ||
+                    (selectionSnapshot.footingPosition && JSON.stringify(selectionSnapshot.footingPosition) !==
+                        JSON.stringify(candidate.site.footingPosition)) ||
+                    (selectionSnapshot.foundation && JSON.stringify(selectionSnapshot.foundation) !==
+                        JSON.stringify(candidate.site.foundation)) ||
+                    (selectionSnapshot.grading && JSON.stringify(selectionSnapshot.grading) !==
+                        JSON.stringify(candidate.site.grading))) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        'The remembered site changed since discovery; find sites again before building');
+                }
             }
             handle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity, options });
             record = getSchematicRecoveryRecord(handle);

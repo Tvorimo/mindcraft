@@ -145,6 +145,48 @@ test('schematic commands list validated native declared dimensions without occup
     }, syntheticSchematic({ width: 3, height: 2, depth: 4, airMargins: true }));
 });
 
+test('registered site discovery is read-only and its remembered option is freshly built by name', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        const agent = fakeAgent(fixture.bot, root);
+        const finder = getCommand('!findSchematicSite');
+        assert.equal(typeof finder?.perform, 'function');
+        assert.equal(getCommandSpec().find((command) => command.name === 'findSchematicSite')?.action, true);
+
+        const result = await executeCommand(agent,
+            buildCommand('!findSchematicSite', { pack: 'synthetic-pack', name: 'test-hall' }));
+        assert.match(result, /#1 \(0, 64, 0\) \[delicate\]/);
+        assert.match(result, /read-only; no blocks were changed/);
+        assert.equal(fixture.placements, 0);
+        assert.equal(fixture.world.has('0,64,0'), false);
+        assert.deepEqual((await agent.schematicOperationMemory.read()).record, null,
+            'discovery must not write the durable operation journal');
+
+        const selected = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
+        assert.match(selected, /completed \(1 confirmed cells\)/);
+        assert.equal(fixture.placements, 1);
+        assert.deepEqual((await agent.schematicOperationMemory.read()).record, {
+            schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6', format: 'sponge',
+            origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
+        });
+    });
+});
+
+test('remembered option selection rejects stale world snapshots without relocating or mutating', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        const agent = fakeAgent(fixture.bot, root);
+        await executeCommand(agent, buildCommand('!findSchematicSite', { pack: 'synthetic-pack', name: 'test-hall' }));
+        fixture.world.set('0,64,0', { name: 'stone', stateId: 1, position: new TestVec3(0, 64, 0),
+            diggable: true, boundingBox: 'block', getProperties: () => ({}) });
+
+        const result = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
+        assert.match(result, /remembered site changed|unsafe|changed/i);
+        assert.equal(fixture.placements, 0);
+        assert.equal(fixture.world.get('0,64,0').name, 'stone');
+    });
+});
+
 test('schematic listing rejects malformed native dimensions instead of displaying unvalidated metadata', async (t) => {
     await withCatalogue(t, async () => {
         const query = getCommand('!listSchematics');
@@ -381,12 +423,18 @@ test('effective clearing build mode clears reviewed vegetation without a redunda
 test('registered schematic command metadata exposes the documented named options', () => {
     const specs = getCommandSpec();
     const build = specs.find((command) => command.name === 'buildSchematic');
+    const finder = specs.find((command) => command.name === 'findSchematicSite');
     const preview = specs.find((command) => command.name === 'previewSchematicMaterials');
     const continuation = specs.find((command) => command.name === 'continueSchematic');
 
     assert.deepEqual(build.params.map(({ name }) => name), [
         'pack', 'name', 'format', 'clearSite', 'mode', 'orientation', 'x', 'y', 'z',
         'continuationPolicy', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth',
+        'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits', 'prefix', 'option',
+    ]);
+    assert.deepEqual(finder.params.map(({ name }) => name), [
+        'pack', 'name', 'prefix', 'format', 'orientation', 'x', 'y', 'z', 'options', 'maxTier', 'search',
+        'radius', 'strategy', 'step', 'bisectDepth', 'minSpacing',
         'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits',
     ]);
     assert.deepEqual(preview.params.map(({ name }) => name), ['pack', 'name', 'format']);

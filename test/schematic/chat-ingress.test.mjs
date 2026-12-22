@@ -207,6 +207,26 @@ test('chat ingress dispatches one normalized action and terminally refuses malfo
     assert.equal(dispatches[3][1].commandName, '!stop');
 });
 
+test('player finder and remembered-option bang commands use registered named-parameter actions', async () => {
+    const dispatches = [];
+    const agent = Object.assign(Object.create(Agent.prototype), {
+        name: 'Andy',
+        shut_up: false,
+        self_prompter: { isActive: () => false, shouldInterrupt: () => false },
+        routeResponse: () => {},
+        runUserCommand: (...args) => { dispatches.push(args); },
+    });
+
+    assert.equal(await agent.handleMessage('player', '!findSchematicSite pack1 04_pagoda east options=3 maxTier=destructive'), true);
+    assert.deepEqual(dispatches[0][1].params, {
+        pack: 'pack1', name: '04_pagoda', orientation: 'east', options: 3, maxTier: 'destructive',
+    });
+    assert.equal(await agent.handleMessage('player', '!buildSchematic option=2'), true);
+    assert.deepEqual(dispatches[1][1].params, { option: 2 });
+    assert.equal(dispatches[0][1].commandName, '!findSchematicSite');
+    assert.equal(dispatches[1][1].commandName, '!buildSchematic');
+});
+
 test('chat addressed to another known bot is not dispatched locally', async (t) => {
     const previousAgents = serverProxy.agents;
     serverProxy.agents = [{ name: 'Alex', in_game: true }];

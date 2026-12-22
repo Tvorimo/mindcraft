@@ -15,6 +15,8 @@ const agentSource = runtimeSource('src/agent/agent.js');
 const actionsSource = runtimeSource('src/agent/commands/actions.js');
 const requestSource = runtimeSource('src/agent/commands/schematic-request.js');
 const sessionsSource = runtimeSource('src/mindcraft/sessions.js');
+const siteMemorySource = runtimeSource('src/agent/library/schematic/site-memory.js');
+const executorSource = runtimeSource('src/agent/library/schematic/executor.js');
 
 test('player schematic requests dispatch through runtime parsing and registered actions', () => {
     assert.match(agentSource, /parseSchematicRequest\(message/,
@@ -26,7 +28,7 @@ test('player schematic requests dispatch through runtime parsing and registered 
         'schematic requests must dispatch through the runtime command runner');
     assert.match(requestSource, /export function parseSchematicRequest\(/,
         'the schematic request grammar must remain in the runtime command module');
-    for (const commandName of ['!buildSchematic', '!continueSchematic']) {
+    for (const commandName of ['!findSchematicSite', '!buildSchematic', '!continueSchematic']) {
         assert.ok(actionsSource.includes(`name: '${commandName}'`),
             `${commandName} must remain registered by the runtime action layer`);
     }
@@ -37,6 +39,16 @@ test('candidate and live operation state stay separate from durable session and 
         'active schematic build state must be scoped to its live agent');
     assert.match(actionsSource, /agent\?\.schematicOperationMemory \?\? defaultOperationMemory/,
         'durable operation memory must be injected or use the runtime-owned default');
+    assert.match(actionsSource, /const schematicSiteMemories = new WeakMap\(\)/,
+        'candidate memory must be owned by live runtime agents, not persisted globally');
+    assert.match(actionsSource, /createSchematicSiteMemory\(\)/,
+        'the command action boundary owns the session-local candidate memory');
+    assert.match(actionsSource, /findSchematicSites\(/,
+        'the registered finder action must connect catalogue resolution to read-only site evaluation');
+    assert.match(executorSource, /selectionSnapshot/,
+        'selected candidates must enter execution through fresh snapshot comparison');
+    assert.match(sessionsSource, /getSessionGeneration/,
+        'restored sessions must advance the runtime generation used to invalidate candidates');
 
     const operation = {
         schemaVersion: 1,
@@ -67,6 +79,8 @@ test('schematic runtime module imports cannot escape into sibling repositories',
         'src/agent/commands/actions.js',
         'src/agent/commands/schematic-request.js',
         'src/agent/library/schematic/operation-memory.js',
+        'src/agent/library/schematic/site-memory.js',
+        'src/agent/library/schematic/executor.js',
         'src/mindcraft/sessions.js',
     ];
 

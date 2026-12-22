@@ -9,6 +9,7 @@ import {
     SCHEMATIC_OPERATION_MEMORY_MAX_BYTES,
     validateSchematicOperationRecord,
 } from '../../src/agent/library/schematic/operation-memory.js';
+import { createSchematicSiteMemory } from '../../src/agent/library/schematic/site-memory.js';
 
 const record = Object.freeze({
     schemaVersion: 1,
@@ -48,6 +49,34 @@ test('explicit restart read returns the compact record and never runs it', async
 
 test('removed balanced operation records are rejected', () => {
     assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'balanced' }), { kind: 'corrupt' });
+});
+
+test('finder options remain session-only and are invalidated on session loss', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const memory = createSchematicSiteMemory({ now: () => 123 });
+    const identity = {
+        pack: 'example-pack', name: 'small-house', release: '1.21.6', format: 'sponge-v2',
+        orientation: 'west', worldKey: 'overworld:1.21.6', sourceIdentity: 'source-digest',
+        attemptIdentity: Object.freeze({ world: {} }), sessionGeneration: 4,
+    };
+    const site = {
+        plan: { origin: { x: -12, y: 64, z: 35 }, size: { x: 1, y: 1, z: 1 }, cells: [] },
+        snapshots: [{ name: 'air', stateId: 0, properties: {}, position: { x: -12, y: 64, z: 35 } }],
+    };
+    const attempt = memory.beginDiscovery(identity);
+    const record = memory.publishDiscovery(attempt, { candidates: [{
+        origin: site.plan.origin, recommendedMode: 'delicate', summary: 'No preparation edits', stats: { reads: 1 },
+        evaluation: { site },
+    }] });
+
+    assert.equal(record.createdAt, 123);
+    assert.deepEqual(Object.keys(record), ['pack', 'name', 'release', 'format', 'orientation', 'createdAt', 'worldKey', 'candidates']);
+    assert.deepEqual(Object.keys(record.candidates[0]), ['index', 'origin', 'recommendedMode', 'summary', 'stats']);
+    assert.equal((await journal.read()).record, null, 'finding candidates does not write a continuation journal');
+    memory.invalidateForSessionLoss();
+    assert.equal(memory.getRecord(identity), null);
+    assert.equal((await journal.read()).record, null, 'session loss does not convert candidates into durable work');
 });
 
 test('destructive and grading summaries retain only bounded normalized options', async (t) => {

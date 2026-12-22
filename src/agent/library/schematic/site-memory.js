@@ -99,10 +99,13 @@ function normalizeCandidate(candidate, index) {
         summary, stats: cloneData(candidate.stats) });
     const evaluation = candidate.evaluation;
     const snapshot = candidate.snapshot ?? (evaluation?.site ? {
-        plan: evaluation.site.plan,
-        snapshots: evaluation.site.snapshots,
-        footing: evaluation.site.footing,
-        footingPosition: evaluation.site.footingPosition,
+        ...(evaluation.site.plan !== undefined ? { plan: evaluation.site.plan } : {}),
+        ...(evaluation.site.snapshots !== undefined ? { snapshots: evaluation.site.snapshots } : {}),
+        ...(evaluation.site.inspection !== undefined ? { inspection: evaluation.site.inspection } : {}),
+        ...(evaluation.site.footing !== undefined ? { footing: evaluation.site.footing } : {}),
+        ...(evaluation.site.footingPosition !== undefined ? { footingPosition: evaluation.site.footingPosition } : {}),
+        ...(evaluation.site.foundation !== undefined ? { foundation: evaluation.site.foundation } : {}),
+        ...(evaluation.site.grading !== undefined ? { grading: evaluation.site.grading } : {}),
     } : null);
     // Attempt identities are opaque runtime handles (and may reference the live world),
     // not snapshot data. Preserve their identity separately from the cloned evidence.
