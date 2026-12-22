@@ -365,13 +365,13 @@ test('a stop while continuation selection is pending invalidates only the select
     });
 });
 
-test('effective balanced build mode clears reviewed vegetation without a redundant prompt', async (t) => {
+test('effective clearing build mode clears reviewed vegetation without a redundant prompt', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot();
         fixture.world.set('0,64,0', { name: 'short_grass', stateId: 2, position: new TestVec3(0, 64, 0),
             diggable: true, boundingBox: 'block', getProperties: () => ({}) });
         const agent = fakeAgent(fixture.bot, root);
-        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall', mode: 'balanced', radius: 0 });
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall', mode: 'clearing', radius: 0 });
         await executeCommand(agent, command);
         assert.equal(agent.consentPrompts, 0);
         assert.equal(fixture.world.get('0,64,0').name, 'stone');
@@ -392,4 +392,7 @@ test('registered schematic command metadata exposes the documented named options
     assert.deepEqual(preview.params.map(({ name }) => name), ['pack', 'name', 'format']);
     assert.deepEqual(continuation.params.map(({ name }) => name), ['continuationPolicy']);
     assert.ok(build.params.filter(({ name }) => ['x', 'y', 'z'].includes(name)).every(({ optional }) => optional));
+    assert.match(build.description, /clearing/);
+    assert.match(build.params.find(({ name }) => name === 'mode').description, /clearing/);
+    assert.doesNotMatch(JSON.stringify(build), /balanced/i);
 });

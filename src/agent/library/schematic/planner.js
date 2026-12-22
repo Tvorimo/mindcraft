@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from './placement-options.js';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
-    captureSchematicBlockState, isSafeBalancedSiteMismatch, schematicCellMatches,
+    captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
     selectedSchematicPosition, snapshotSchematicPlan } from './site-validation.js';
 
 const MAX_WORLD_READS = 250_000;
@@ -15,16 +15,16 @@ const defaultYield = () => new Promise((resolve) => setImmediate(resolve));
 
 function assertGenerationOptions({ radius, step, strategy, bisectDepth }) {
     if (!Number.isSafeInteger(radius) || radius < 0 || radius > MAX_RADIUS) {
-        throw new RangeError(`balanced radius must be an integer from 0 to ${MAX_RADIUS}`);
+        throw new RangeError(`clearing radius must be an integer from 0 to ${MAX_RADIUS}`);
     }
     if (!Number.isSafeInteger(step) || step < 1 || step > MAX_RADIUS) {
-        throw new RangeError(`balanced step must be an integer from 1 to ${MAX_RADIUS}`);
+        throw new RangeError(`clearing step must be an integer from 1 to ${MAX_RADIUS}`);
     }
     if (!['all', 'stepped', 'bisect'].includes(strategy)) {
-        throw new RangeError('balanced strategy must be all, stepped, or bisect');
+        throw new RangeError('clearing strategy must be all, stepped, or bisect');
     }
     if (!Number.isSafeInteger(bisectDepth) || bisectDepth < 0 || bisectDepth > 3) {
-        throw new RangeError('balanced bisect depth must be an integer from 0 to 3');
+        throw new RangeError('clearing bisect depth must be an integer from 0 to 3');
     }
 }
 
@@ -119,7 +119,7 @@ function bisectOffsets(radius, step, bisectDepth) {
 }
 
 /** Deterministic circular offsets for the selected strategy, with stable distance/X/Z ties. */
-export function balancedCandidateOffsets({
+export function clearingCandidateOffsets({
     radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
     step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
     strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy,
@@ -138,8 +138,8 @@ function limits(maxWorldReads, maxDurationMs) {
     }
 }
 
-/** Read-only balanced site search. No block edits are exposed or performed here. */
-export async function planBalancedSchematicSite(bot, schematic, {
+/** Read-only clearing site search. No block edits are exposed or performed here. */
+export async function planClearingSchematicSite(bot, schematic, {
     Vec3Class,
     radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
     threshold = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.threshold,
@@ -152,21 +152,21 @@ export async function planBalancedSchematicSite(bot, schematic, {
     maxWorldReads = MAX_WORLD_READS, maxDurationMs = MAX_DURATION_MS,
 } = {}) {
     if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > MAX_THRESHOLD) {
-        throw new RangeError(`balanced threshold must be an integer from 1 to ${MAX_THRESHOLD}`);
+        throw new RangeError(`clearing threshold must be an integer from 1 to ${MAX_THRESHOLD}`);
     }
     if (!['first_valid', 'exhaustive', 'best'].includes(selection)) {
-        throw new RangeError('balanced selection must be first_valid or exhaustive');
+        throw new RangeError('clearing selection must be first_valid or exhaustive');
     }
     const effectiveSelection = selection === 'best' ? 'exhaustive' : selection;
     if (typeof Vec3Class !== 'function' || typeof bot?.blockAt !== 'function') {
-        throw new TypeError('balanced planning requires read-only block inspection and a vector implementation');
+        throw new TypeError('clearing planning requires read-only block inspection and a vector implementation');
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
     limits(maxWorldReads, maxDurationMs);
     const plan = snapshotSchematicPlan(schematic);
-    if (plan.cells.length > MAX_VOLUME) throw new RangeError('balanced plan volume exceeds runtime maximum');
+    if (plan.cells.length > MAX_VOLUME) throw new RangeError('clearing plan volume exceeds runtime maximum');
     const identity = attemptIdentity ?? captureSchematicAttemptIdentity(bot);
-    const offsets = balancedCandidateOffsets({ radius, step, strategy, bisectDepth });
+    const offsets = clearingCandidateOffsets({ radius, step, strategy, bisectDepth });
     const started = now();
     if (!Number.isFinite(started)) throw new TypeError('monotonic clock must return a finite number');
     let reads = 0;
@@ -179,7 +179,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
         const current = now();
         if (!Number.isFinite(current)) throw new TypeError('monotonic clock must return a finite number');
         if (current - started >= maxDurationMs) {
-            throw planningError('SCHEMATIC_SITE_BUDGET', 'Balanced search exceeded its time budget; no site was selected');
+            throw planningError('SCHEMATIC_SITE_BUDGET', 'Clearing search exceeded its time budget; no site was selected');
         }
     };
 
@@ -193,7 +193,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
         for (let index = 0; index < plan.cells.length; index++) {
             check();
             if (reads >= maxWorldReads) {
-                throw planningError('SCHEMATIC_SITE_BUDGET', 'Balanced search exceeded its world-read budget; no site was selected');
+                throw planningError('SCHEMATIC_SITE_BUDGET', 'Clearing search exceeded its world-read budget; no site was selected');
             }
             const cell = plan.cells[index];
             const position = selectedSchematicPosition(cell.position, offset);
@@ -214,7 +214,7 @@ export async function planBalancedSchematicSite(bot, schematic, {
             snapshots.push(observed);
             if (!schematicCellMatches(observed, cell)) {
                 obstructions++;
-                if (!isSafeBalancedSiteMismatch(observed, cell)) {
+                if (!isSafeClearingSiteMismatch(observed, cell)) {
                     firstUnsafe ??= `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`;
                     rejected = true;
                     break;
@@ -251,8 +251,8 @@ export async function planBalancedSchematicSite(bot, schematic, {
 
     if (incumbent) return Object.freeze({ ...incumbent, search: Object.freeze({ reads, candidatesVisited,
         candidatesTotal: offsets.length, strategy, step, bisectDepth, selection: effectiveSelection }) });
-    if (firstUnsafe) throw planningError('SCHEMATIC_SITE_UNSAFE', `No threshold-eligible balanced candidate passed site inspection: ${firstUnsafe}`);
-    throw planningError('SCHEMATIC_NO_SITE', 'No fully inspected balanced candidate met the strict obstruction threshold');
+    if (firstUnsafe) throw planningError('SCHEMATIC_SITE_UNSAFE', `No threshold-eligible clearing candidate passed site inspection: ${firstUnsafe}`);
+    throw planningError('SCHEMATIC_NO_SITE', 'No fully inspected clearing candidate met the strict obstruction threshold');
 }
 
-export const balancedPlannerLimits = Object.freeze({ maxWorldReads: MAX_WORLD_READS, maxDurationMs: MAX_DURATION_MS });
+export const clearingPlannerLimits = Object.freeze({ maxWorldReads: MAX_WORLD_READS, maxDurationMs: MAX_DURATION_MS });

@@ -297,7 +297,7 @@ function hasUnsafeFluidState(snapshot) {
         value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
 }
 
-/** Hard safety boundary shared by the new policies; balanced retains its older vegetation-only classifier. */
+/** Hard safety boundary shared by the new policies; clearing retains its older vegetation-only classifier. */
 export function isUnsafeSchematicPreparationHazard(snapshot) {
     if (!snapshot || typeof snapshot.name !== 'string' || !Number.isSafeInteger(snapshot.stateId) ||
         !snapshot.properties || typeof snapshot.properties !== 'object' || snapshot.attached !== '[null,null,null,null]' ||
@@ -353,7 +353,7 @@ export function isClearableSiteObstruction(snapshot) {
 }
 
 /** Admit only empty placement space or the narrow reviewed vegetation class as a mismatch. */
-export function isSafeBalancedSiteMismatch(snapshot, cell) {
+export function isSafeClearingSiteMismatch(snapshot, cell) {
     if (!snapshot || !cell) return false;
     if (schematicCellMatches(snapshot, cell)) return true;
     if (AIR_NAMES.has(snapshot.name)) return true;
@@ -552,7 +552,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */
-export async function revalidateBalancedSchematicSite(bot, candidate, {
+export async function revalidateClearingSchematicSite(bot, candidate, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents,
     maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS,
@@ -566,7 +566,7 @@ export async function revalidateBalancedSchematicSite(bot, candidate, {
     const site = candidate?.site;
     if (!site?.plan || !site?.attemptIdentity || !Number.isSafeInteger(candidate.dx) || !Number.isSafeInteger(candidate.dz) ||
         !Array.isArray(site.snapshots) || site.snapshots.length !== site.plan.cells.length) {
-        throw new TypeError('complete balanced candidate required for fresh site validation');
+        throw new TypeError('complete clearing candidate required for fresh site validation');
     }
     const started = checkClock(now);
     let reads = 0;
@@ -592,7 +592,7 @@ export async function revalidateBalancedSchematicSite(bot, candidate, {
             snapshot.diggable !== planned.diggable || snapshot.boundingBox !== planned.boundingBox) {
             throw siteError('SCHEMATIC_SITE_CHANGED', `Selected site changed at ${position.x},${position.y},${position.z}`);
         }
-        if (!isSafeBalancedSiteMismatch(snapshot, cell)) {
+        if (!isSafeClearingSiteMismatch(snapshot, cell)) {
             throw siteError('SCHEMATIC_SITE_UNSAFE', `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`);
         }
         current.push(snapshot);

@@ -19,7 +19,7 @@ export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
 });
 
 export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
-    'delicate', 'raise', 'balanced', 'grading', 'destructive',
+    'delicate', 'raise', 'clearing', 'grading', 'destructive',
 ]);
 
 const OPTION_DEFINITIONS = Object.freeze([
@@ -58,7 +58,7 @@ function validateValue(argument, value, source) {
     if (argument === 'mode') {
         if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
             fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
-                `${label} must be delicate, raise, balanced, grading, or destructive`);
+                `${label} must be delicate, raise, clearing, grading, or destructive`);
         }
         return;
     }
@@ -89,7 +89,7 @@ function validateValue(argument, value, source) {
             selection: 'first_valid or exhaustive',
             bisectDepth: 'an integer from 0 to 3',
             options: 'an integer from 1 to 5',
-            maxTier: 'delicate, raise, balanced, grading, or destructive',
+            maxTier: 'delicate, raise, clearing, grading, or destructive',
             minSpacing: 'an integer from 2 to 32',
             gradingMaxCut: 'a nonnegative safe integer (zero disables cutting)',
             gradingMaxFill: 'a nonnegative safe integer (zero disables filling)',
@@ -111,6 +111,14 @@ function requireObject(value, label) {
 export function resolveSchematicPlacementOptions(namedArgs = {}, config = settings) {
     requireObject(namedArgs, 'named schematic options');
     requireObject(config, 'schematic settings');
+
+    for (const [values, code] of [[namedArgs, 'SCHEMATIC_INVALID_OPTION'], [config, 'SCHEMATIC_INVALID_CONFIG']]) {
+        for (const key of Object.keys(values)) {
+            if (key.startsWith('schematic_balanced_')) {
+                fail(code, key, `Unsupported schematic option: ${key}`);
+            }
+        }
+    }
 
     // A bad local value is a configuration error even when a command supplies an override.
     for (const { argument, setting } of OPTION_DEFINITIONS) {
@@ -142,7 +150,7 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
         ...resolved,
         modeSource: sources.mode,
         sources: Object.freeze(sources),
-        allowsReviewedVegetationClearing: resolved.mode === 'balanced',
+        allowsReviewedVegetationClearing: resolved.mode === 'clearing',
         allowsDestructiveClassification: resolved.mode === 'destructive',
         allowsGradingClassification: resolved.mode === 'grading',
     });

@@ -18,7 +18,7 @@ const record = Object.freeze({
     format: 'sponge-v2',
     origin: Object.freeze({ x: -12, y: 64, z: 35 }),
     orientation: 'west',
-    mode: 'balanced',
+    mode: 'clearing',
 });
 
 async function temporaryRoot(t) {
@@ -44,6 +44,10 @@ test('explicit restart read returns the compact record and never runs it', async
     ]);
     const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     assert.deepEqual((await restarted.read()).record, record);
+});
+
+test('removed balanced operation records are rejected', () => {
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'balanced' }), { kind: 'corrupt' });
 });
 
 test('destructive and grading summaries retain only bounded normalized options', async (t) => {

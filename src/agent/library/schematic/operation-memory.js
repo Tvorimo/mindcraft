@@ -12,7 +12,7 @@ const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'orig
 const GRADING_OPTION_KEYS = ['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits'];
 const ORIGIN_KEYS = ['x', 'y', 'z'];
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
-const MODES = new Set(['delicate', 'balanced', 'raise', 'grading', 'destructive']);
+const MODES = new Set(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
 const runtimeStates = new Map();
 const WARNING_DETAILS = Object.freeze({
     absent: Object.freeze({ code: 'SCHEMATIC_MEMORY_ABSENT', message: 'No remembered schematic operation is available.' }),

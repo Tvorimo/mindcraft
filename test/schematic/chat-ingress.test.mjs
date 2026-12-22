@@ -11,12 +11,12 @@ const parse = (message, options = { botName: 'Andy', knownBotNames: ['Alex'] }) 
 const controlPrefixes = ['\u0000', '\u0009', '\u000a', '\u000d', '\u0085', '\u001b', '\u007f', '\u009f', ' \u0000\u0085 '];
 
 test('addressed and concise build grammar normalizes to named action parameters', () => {
-    const natural = parse('Andy, build pack1/04_pagoda balanced facing east');
+    const natural = parse('Andy, build pack1/04_pagoda clearing facing east');
     assert.deepEqual(natural, {
         kind: 'request', commandName: '!buildSchematic',
-        params: { pack: 'pack1', name: '04_pagoda', mode: 'balanced', orientation: 'east' },
+        params: { pack: 'pack1', name: '04_pagoda', mode: 'clearing', orientation: 'east' },
     });
-    const bang = parse('!buildSchematic pack1 04_pagoda balanced east');
+    const bang = parse('!buildSchematic pack1 04_pagoda clearing east');
     assert.deepEqual(bang, natural);
     assert.deepEqual(buildCommand(natural.commandName, natural.params).params, natural.params);
 });
@@ -32,22 +32,23 @@ test('natural and bang continuation use remembered selection without coordinates
 });
 
 test('named advanced assignments are accepted while duplicates and malformed tails are terminal', () => {
-    const advanced = parse('Andy, build pack1/04_pagoda balanced facing east radius=3 threshold=8 strategy=all step=2 selection=first_valid bisectDepth=1 x=-1.5 y=64 z=2');
+    const advanced = parse('Andy, build pack1/04_pagoda clearing facing east radius=3 threshold=8 strategy=all step=2 selection=first_valid bisectDepth=1 x=-1.5 y=64 z=2');
     assert.equal(advanced.kind, 'request');
     assert.deepEqual(advanced.params, {
-        pack: 'pack1', name: '04_pagoda', mode: 'balanced', orientation: 'east', radius: 3,
+        pack: 'pack1', name: '04_pagoda', mode: 'clearing', orientation: 'east', radius: 3,
         threshold: 8, strategy: 'all', step: 2, selection: 'first_valid', bisectDepth: 1, x: -1.5, y: 64, z: 2,
     });
     for (const malformed of [
-        'Andy, build pack1/04_pagoda balanced balanced',
-        'Andy, build pack1/04_pagoda balanced facing east west',
-        'Andy, build pack1/04_pagoda balanced radius=3 radius=4',
-        'Andy, build pack1/04_pagoda balanced radius=3 and then !stop',
-        'Andy, build pack1/04_pagoda balanced "east"',
-        'Andy, build pack1/04_pagoda balanced trailing',
-        'Andy, build pack1/04_pagoda balanced x=1',
-        '!buildSchematic pack1 04_pagoda balanced east; !stop',
-        '!buildSchematic pack1 04_pagoda balanced facing east',
+        'Andy, build pack1/04_pagoda clearing clearing',
+        'Andy, build pack1/04_pagoda clearing facing east west',
+        'Andy, build pack1/04_pagoda clearing radius=3 radius=4',
+        'Andy, build pack1/04_pagoda clearing radius=3 and then !stop',
+        'Andy, build pack1/04_pagoda clearing "east"',
+        'Andy, build pack1/04_pagoda clearing trailing',
+        'Andy, build pack1/04_pagoda balanced',
+        'Andy, build pack1/04_pagoda clearing x=1',
+        '!buildSchematic pack1 04_pagoda clearing east; !stop',
+        '!buildSchematic pack1 04_pagoda clearing facing east',
     ]) {
         assert.equal(parse(malformed).kind, 'error', malformed);
     }
@@ -70,7 +71,7 @@ test('grading budgets normalize identically through addressed chat, shorthand, a
         assert.deepEqual(command.params, expected);
     }
     const settings = {
-        schematic_placement_mode: 'balanced',
+        schematic_placement_mode: 'clearing',
         schematic_grading_max_cut: 4,
         schematic_grading_max_fill: 3,
         schematic_grading_max_reads: 5000,
@@ -96,7 +97,7 @@ test('grading budgets normalize identically through addressed chat, shorthand, a
     });
 });
 
-test('destructive intent is separate from balanced vegetation clearing and malformed grading budgets fail closed', () => {
+test('destructive intent is separate from the clearing policy and malformed grading budgets fail closed', () => {
     const destructiveRequests = [
         parse('Andy, build pack1/04_pagoda destructive'),
         parse('!buildSchematic pack1 04_pagoda destructive'),
@@ -109,7 +110,7 @@ test('destructive intent is separate from balanced vegetation clearing and malfo
         assert.equal(resolveSchematicPlacementOptions(command.params).allowsDestructiveClassification, true);
     }
 
-    const clearing = buildCommand('buildSchematic', { pack: 'pack1', name: '04_pagoda', mode: 'balanced', clearSite: true });
+    const clearing = buildCommand('buildSchematic', { pack: 'pack1', name: '04_pagoda', mode: 'clearing', clearSite: true });
     assert.equal(clearing.error, undefined);
     assert.equal(clearing.params.clearSite, true);
     assert.equal(resolveSchematicPlacementOptions(clearing.params).allowsDestructiveClassification, false);
@@ -117,7 +118,7 @@ test('destructive intent is separate from balanced vegetation clearing and malfo
 
     for (const malformed of [
         'Andy, build pack1/04_pagoda gradingMaxCut=1',
-        'Andy, build pack1/04_pagoda balanced gradingMaxFill=1',
+        'Andy, build pack1/04_pagoda clearing gradingMaxFill=1',
         'Andy, build pack1/04_pagoda grading gradingMaxCut=-1',
         'Andy, build pack1/04_pagoda grading gradingMaxFill=1.5',
         'Andy, build pack1/04_pagoda grading gradingMaxReads=9007199254740992',
@@ -131,14 +132,14 @@ test('destructive intent is separate from balanced vegetation clearing and malfo
 });
 
 test('requests addressed to another known bot are recognized without local execution', () => {
-    assert.deepEqual(parse('Alex, build pack1/04_pagoda balanced facing east'), { kind: 'other-bot' });
+    assert.deepEqual(parse('Alex, build pack1/04_pagoda clearing facing east'), { kind: 'other-bot' });
     assert.deepEqual(parse('!stop'), { kind: 'no-match' });
     assert.deepEqual(parse('What is the weather?'), { kind: 'no-match' });
 });
 
 test('control characters before addressed actions are terminal without capturing unrelated chat', () => {
     for (const prefix of controlPrefixes) {
-        for (const body of ['build pack1/04_pagoda balanced', 'continue the last schematic']) {
+        for (const body of ['build pack1/04_pagoda clearing', 'continue the last schematic']) {
             assert.equal(parse(`Andy,${prefix}${body}`).kind, 'error', JSON.stringify({ prefix, body }));
             assert.deepEqual(parse(`Alex,${prefix}${body}`), { kind: 'other-bot' });
             assert.deepEqual(parse(`Unknown,${prefix}${body}`), { kind: 'no-match' });
@@ -160,7 +161,7 @@ test('control-prefixed addressed actions are refused without dispatch or model f
     });
 
     for (const prefix of controlPrefixes) {
-        for (const body of ['build pack1/04_pagoda balanced', 'continue the last schematic']) {
+        for (const body of ['build pack1/04_pagoda clearing', 'continue the last schematic']) {
             assert.equal(await agent.handleMessage('player', `Andy,${prefix}${body}`), false);
             assert.match(responses.at(-1)[1], /Schematic request refused/);
             assert.equal(await agent.handleMessage('player', `Alex,${prefix}${body}`), false);
@@ -180,10 +181,10 @@ test('chat ingress dispatches one normalized action and terminally refuses malfo
         runUserCommand: async (...args) => dispatches.push(args),
     });
 
-    assert.equal(await agent.handleMessage('player', 'Andy, build pack1/04_pagoda balanced facing east'), true);
+    assert.equal(await agent.handleMessage('player', 'Andy, build pack1/04_pagoda clearing facing east'), true);
     assert.equal(dispatches.length, 1);
     assert.deepEqual(dispatches[0][1].params, {
-        pack: 'pack1', name: '04_pagoda', mode: 'balanced', orientation: 'east',
+        pack: 'pack1', name: '04_pagoda', mode: 'clearing', orientation: 'east',
     });
 
     assert.equal(await agent.handleMessage('player', 'Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64'), true);
@@ -192,7 +193,7 @@ test('chat ingress dispatches one normalized action and terminally refuses malfo
         gradingMaxCut: 1, gradingMaxFill: 2, gradingMaxReads: 3000, gradingMaxEdits: 64,
     });
 
-    assert.equal(await agent.handleMessage('player', '!buildSchematic pack1 04_pagoda balanced east trailing'), false);
+    assert.equal(await agent.handleMessage('player', '!buildSchematic pack1 04_pagoda clearing east trailing'), false);
     assert.equal(dispatches.length, 2);
     assert.equal(responses.length, 1);
     assert.match(responses[0][1], /Schematic request refused/);
@@ -219,12 +220,12 @@ test('chat addressed to another known bot is not dispatched locally', async (t) 
         routeResponse: () => assert.fail('other-bot-addressed input must not respond locally'),
     });
 
-    assert.equal(await agent.handleMessage('player', 'Alex, build pack1/04_pagoda balanced facing east'), false);
+    assert.equal(await agent.handleMessage('player', 'Alex, build pack1/04_pagoda clearing facing east'), false);
     assert.equal(dispatches, 0);
 });
 
 test('model JSON command blocks remain on the existing named-parameter path', () => {
-    const parsed = parseCommandBlock('```json\n{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"balanced","orientation":"east"}}\n```');
+    const parsed = parseCommandBlock('```json\n{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"clearing","orientation":"east"}}\n```');
     assert.equal(parsed.commandName, '!buildSchematic');
-    assert.deepEqual(parsed.params, { pack: 'pack1', name: '04_pagoda', mode: 'balanced', orientation: 'east' });
+    assert.deepEqual(parsed.params, { pack: 'pack1', name: '04_pagoda', mode: 'clearing', orientation: 'east' });
 });

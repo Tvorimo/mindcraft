@@ -100,14 +100,17 @@ The twelve local keys and built-in defaults are:
 
 | [`settings.js`](../settings.js) key | Default | Accepted values |
 | --- | --- | --- |
-| `schematic_placement_mode` | `delicate` | `delicate`, `raise`, `balanced`, `grading`, `destructive` |
+| `schematic_placement_mode` | `delicate` | `delicate`, `raise`, `clearing`, `grading`, `destructive` |
 | `schematic_continuation_policy` | `ask` | `ask`, `allow`, `deny`, `off` |
-| `schematic_balanced_radius` | `4` | Integer `0`–`16` |
-| `schematic_balanced_threshold` | `9` | Integer `1`–`4097`, strict full-grid mismatch threshold |
-| `schematic_balanced_strategy` | `stepped` | `all`, `stepped`, `bisect` |
-| `schematic_balanced_step` | `2` | Integer `1`–`16` |
-| `schematic_balanced_policy` | `first_valid` | `first_valid`, `exhaustive` |
-| `schematic_balanced_bisect_depth` | `2` | Integer `0`–`3` |
+| `schematic_search_radius` | `4` | Integer `0`–`16` |
+| `schematic_search_threshold` | `9` | Integer `1`–`4097`, strict full-grid mismatch threshold |
+| `schematic_search_strategy` | `stepped` | `all`, `stepped`, `bisect` |
+| `schematic_search_step` | `2` | Integer `1`–`16` |
+| `schematic_search_policy` | `first_valid` | `first_valid`, `exhaustive` |
+| `schematic_search_bisect_depth` | `2` | Integer `0`–`3` |
+| `schematic_search_options` | `1` | Integer `1`–`5` |
+| `schematic_search_max_tier` | `grading` | `delicate`, `clearing`, `raise`, `grading`, `destructive` |
+| `schematic_search_min_spacing` | `6` | Integer `2`–`32` horizontal blocks |
 | `schematic_grading_max_cut` | `2` | Nonnegative safe integer blocks; `0` disables cuts |
 | `schematic_grading_max_fill` | `2` | Nonnegative safe integer blocks; `0` disables fills |
 | `schematic_grading_max_reads` | `4096` | Positive safe integer unique preflight cells |
@@ -117,14 +120,17 @@ Example local settings fragment (the root settings file contains these examples 
 
 ```js
 {
-    schematic_placement_mode: 'balanced',
+    schematic_placement_mode: 'clearing',
     schematic_continuation_policy: 'ask',
-    schematic_balanced_radius: 4,
-    schematic_balanced_threshold: 9,
-    schematic_balanced_strategy: 'stepped',
-    schematic_balanced_step: 2,
-    schematic_balanced_policy: 'first_valid',
-    schematic_balanced_bisect_depth: 2,
+    schematic_search_radius: 4,
+    schematic_search_threshold: 9,
+    schematic_search_strategy: 'stepped',
+    schematic_search_step: 2,
+    schematic_search_policy: 'first_valid',
+    schematic_search_bisect_depth: 2,
+    schematic_search_options: 1,
+    schematic_search_max_tier: 'grading',
+    schematic_search_min_spacing: 6,
     schematic_grading_max_cut: 2,
     schematic_grading_max_fill: 2,
     schematic_grading_max_reads: 4096,
@@ -140,9 +146,9 @@ Replace `Andy` with the bot's actual name, and replace the example pack and sche
 
 The repeated `example-pack/example-schematic` selection is a reusable placeholder for parser and option examples, not a claim that this pack is installed or that repeated examples refer to distinct assets. Substitute exact entries from the local catalog.
 
-- Addressed build: `Andy, build example-pack/example-schematic balanced facing east`
-- Concise bang build: `!buildSchematic example-pack example-schematic balanced east`
-- Advanced balanced options: `Andy, build example-pack/example-schematic balanced radius=3 threshold=8 strategy=all step=2 selection=exhaustive bisectDepth=1`
+- Addressed build: `Andy, build example-pack/example-schematic clearing facing east`
+- Concise bang build: `!buildSchematic example-pack example-schematic clearing east`
+- Advanced clearing options: `Andy, build example-pack/example-schematic clearing radius=3 threshold=8 strategy=all step=2 selection=exhaustive bisectDepth=1`
 - Addressed bounded grading: `Andy, build example-pack/example-schematic grading gradingMaxCut=2 gradingMaxFill=2 gradingMaxReads=4096 gradingMaxEdits=128`
 - Concise destructive rebuild: `!buildSchematic example-pack example-schematic destructive`
 - Addressed continuation: `Andy, continue the last schematic`
@@ -152,12 +158,12 @@ The repeated `example-pack/example-schematic` selection is a reusable placeholde
 - Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic delicate facing east x=10 y=-64.5 z=-4`
 - Addressed oriented build at a finite target: `Andy, build example-pack/example-schematic raise facing west x=-10 y=64 z=4.5`
 
-These chat forms need no quotes, parentheses, or coordinate placeholders. The simple build targets the bot's floored position. If you need an explicit target, use all three finite named assignments, such as `x=10 y=64 z=-4`; partial coordinates are rejected. Balanced search assignments require `balanced` mode; grading budgets require `grading` mode. Malformed recognized requests are refused rather than sent to the model or partially interpreted as another command. A request addressed to another known bot is not executed locally. Ordinary actions and unrelated legacy commands remain available.
+These chat forms need no quotes, parentheses, or coordinate placeholders. The simple build targets the bot's floored position. If you need an explicit target, use all three finite named assignments, such as `x=10 y=64 z=-4`; partial coordinates are rejected. Clearing search assignments require `clearing` mode; grading budgets require `grading` mode. Malformed recognized requests are refused rather than sent to the model or partially interpreted as another command. A request addressed to another known bot is not executed locally. Ordinary actions and unrelated legacy commands remain available.
 
 The model interface remains a named-parameter JSON command, for example:
 
 ```command
-{"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"balanced","orientation":"east"}}
+{"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"clearing","orientation":"east"}}
 ```
 
 ## Discover schematics and preview survival materials
@@ -185,12 +191,12 @@ The preview is a non-destructive requirements estimate based on the selected sch
 
 - **Delicate** is the default fixed-origin mode. It preserves the requested site, retains exact matching states, and places missing non-air cells only into air. It refuses occupied mismatches, occupied cells where the schematic expects air, unsafe/unknown states, and incomplete inspection. It never digs, clears, relocates, lays a foundation, or scaffolds; `clearSite` cannot make it destructive.
 - **Raise** keeps X/Z fixed and searches upward from the requested Y for the lowest safe site, at most 32 blocks higher. It may place a conservative dirt foundation only into verified air over stable ground, then places the full schematic in deterministic order. It never digs, grades terrain, clears a path, or uses arbitrary scaffolding. Unsafe, unknown, unreachable, unsupported, over-budget, or uninspectable sites fail before edits; automatic raise recovery and reconstruction of an uncertain partial foundation are disabled.
-- **Balanced** searches horizontal candidates within a circle at the requested fixed Y; it does not follow slopes. `all` checks every integer offset, `stepped` samples step-multiple offsets, and `bisect` samples disk-intersecting rectangles breadth-first. The last two can miss a safe site between samples. `all` and `stepped` candidates sort by squared distance, then X, then Z; `bisect` uses that order within each breadth-first level, not across levels. `first_valid` selects the first fully inspected safe candidate; `exhaustive` chooses the fewest full-grid mismatches, with generation order breaking ties and early stop at zero. A candidate must have strictly fewer full-grid mismatches than `threshold`; intended-air obstructions count. Threshold is a site-selection score, never permission to dig.
+- **Clearing** searches horizontal candidates within a circle at the requested fixed Y; it does not follow slopes. `all` checks every integer offset, `stepped` samples step-multiple offsets, and `bisect` samples disk-intersecting rectangles breadth-first. The last two can miss a safe site between samples. `all` and `stepped` candidates sort by squared distance, then X, then Z; `bisect` uses that order within each breadth-first level, not across levels. `first_valid` selects the first fully inspected safe candidate; `exhaustive` chooses the fewest full-grid mismatches, with generation order breaking ties and early stop at zero. A candidate must have strictly fewer full-grid mismatches than `threshold`; intended-air obstructions count. Threshold is a site-selection score, never permission to dig.
 
-An effective balanced mode (including a balanced local default) permits only the reviewed ordinary vegetation allowlist for that operation after complete preflight and fresh exact-state checks; it does not need a second clearing prompt. The legacy `clearSite` option is not a general approval: delicate and raise still do not clear, and it cannot authorize terrain or structure removal. The allowlist identifies block types and cannot prove that vegetation was naturally generated or not player-placed. Dirt, grass blocks, stone, snow, sand, gravel, and structures remain protected in delicate, raise, and balanced modes; unknown or unclassified obstructions remain protected in every mode.
+An effective clearing mode (including a clearing local default) permits only the reviewed ordinary vegetation allowlist for that operation after complete preflight and fresh exact-state checks; it does not need a second clearing prompt. The legacy `clearSite` option is not a general approval: delicate and raise still do not clear, and it cannot authorize terrain or structure removal. The allowlist identifies block types and cannot prove that vegetation was naturally generated or not player-placed. Dirt, grass blocks, stone, snow, sand, gravel, and structures remain protected in delicate, raise, and clearing modes; unknown or unclassified obstructions remain protected in every mode.
 
 - **Grading** keeps the selected X/Z footprint and elevation fixed. It plans a level foundation only within the configured cut, fill, unique-read, and cut/fill-edit budgets; it does not search horizontally, change elevation, or excavate beyond that plan. Default cut/fill depths are two blocks, with 4096 preflight reads and 128 grading edits. It accepts only conservatively verified natural terrain with continuous safe support and rejects ambiguous/player-built terrain, cavities, fluids, unsafe gravity effects, missing stable fill, unavailable tools, protected blocks, or any budget overflow before the first edit. Use the four `gradingMax...` options or their `schematic_grading_max_...` settings to tune the limits.
-- **Destructive** clears and reconstructs the complete schematic volume, including authored air and already matching blocks; it never authorizes edits outside that footprint. Selecting `destructive` for one build or configuring `schematic_placement_mode: 'destructive'` supplies explicit destructive intent for that operation only; the non-default selection itself does not trigger a second yes/no prompt. A separate consent callback applies only if a build path invokes it without prior destructive intent. `clearSite` and balanced vegetation authorization never authorize demolition. Destructive preflight rejects hazards and unavailable harvesting tools before mutation.
+- **Destructive** clears and reconstructs the complete schematic volume, including authored air and already matching blocks; it never authorizes edits outside that footprint. Selecting `destructive` for one build or configuring `schematic_placement_mode: 'destructive'` supplies explicit destructive intent for that operation only; the non-default selection itself does not trigger a second yes/no prompt. A separate consent callback applies only if a build path invokes it without prior destructive intent. `clearSite` and clearing vegetation authorization never authorize demolition. Destructive preflight rejects hazards and unavailable harvesting tools before mutation.
 
 Both new modes fail closed on unknown/unloaded or unclassified blocks, containers/block entities, fluids, portals, unbreakable states, unsafe support, or any site that cannot be checked completely. A rejection names the reason and relevant bound; choose a safe site, correct the configuration, supply the required resources, or reduce the requested operation rather than switching modes to bypass a safety check. Before each edit the runtime rechecks the target/support and verifies the resulting world state. If a world change, interruption, or failed postcondition happens mid-operation, it stops and reports verified and uncertain work; it does not automatically roll back. A repeated request performs fresh preflight, and destructive work needs fresh explicit intent/approval as applicable.
 
@@ -204,23 +210,23 @@ Use the terrain and the amount of change you actually want to authorize to choos
 
 - **Delicate — a flat, empty plot for a small garden.** It keeps the requested site and will only fill air; an occupied mismatch is a refusal, not a reason to clear the plot. Direct request: `Andy, build example-pack/example-schematic delicate`
 - **Raise — a low spot where the same footprint is safe slightly higher.** It keeps X/Z fixed and checks upward for the lowest safe placement, no more than 32 blocks above the requested Y; it does not dig or clear a path. Direct request: `Andy, build example-pack/example-schematic raise`
-- **Balanced — a level site with nearby horizontal alternatives.** It searches at the requested elevation within its configured radius; it does not follow a slope. Direct request: `Andy, build example-pack/example-schematic balanced`
+- **Clearing — a level site with nearby horizontal alternatives.** It searches at the requested elevation within its configured radius; it does not follow a slope. Direct request: `Andy, build example-pack/example-schematic clearing`
 - **Grading — a mildly uneven, verified natural slope when a fixed footprint is important.** It keeps the footprint and elevation fixed and cuts/fills only within its configured depth, read, and edit budgets; ambiguous or player-built ground is rejected. Direct request: `Andy, build example-pack/example-schematic grading`
 - **Destructive — a deliberate rebuild of a bounded structure footprint.** It clears and reconstructs occupied cells and authored air only inside that schematic volume. Explicitly selecting the non-default `destructive` mode supplies per-build intent; that selection itself does not trigger a second yes/no prompt. Direct request: `Andy, build example-pack/example-schematic destructive`
 
-For a one-request balanced search, named options override local settings, which override built-in defaults; the built-in mode is `delicate`. Keep balanced controls within their validated bounds: `radius` 0–16, `threshold` 1–4097 (a strict mismatch limit, not permission to dig), `step` 1–16, `strategy` `all`, `stepped`, or `bisect`, `selection` `first_valid` or `exhaustive`, and `bisectDepth` 0–3. `gradingMaxCut` and `gradingMaxFill` are nonnegative safe integers (zero disables that edit); `gradingMaxReads` and `gradingMaxEdits` are positive safe integers. Defaults and local setting names remain in the configuration table above.
+For a one-request clearing search, named options override local settings, which override built-in defaults; the built-in mode is `delicate`. Keep clearing controls within their validated bounds: `radius` 0–16, `threshold` 1–4097 (a strict mismatch limit, not permission to dig), `step` 1–16, `strategy` `all`, `stepped`, or `bisect`, `selection` `first_valid` or `exhaustive`, and `bisectDepth` 0–3. `gradingMaxCut` and `gradingMaxFill` are nonnegative safe integers (zero disables that edit); `gradingMaxReads` and `gradingMaxEdits` are positive safe integers. Defaults and local setting names remain in the configuration table above.
 
 ### Clear-site action authorization is not a chat argument
 
 `clearSite` is available only on the registered build action, not on the direct chat forms. For example, this action-only parameter expresses one-build authorization for the reviewed ordinary-vegetation allowlist:
 
 ```command
-{"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"balanced","clearSite":true}}
+{"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"clearing","clearSite":true}}
 ```
 
-This authorization is limited to that build and the reviewed plant types; it does not establish natural provenance or authorize demolition of terrain or structures. Balanced mode's reviewed vegetation allowance likewise does not produce a separate yes/no prompt, and an explicit `clearSite: true` action value is authorization rather than a request to ask again. Destructive placement is separate: selecting the non-default `destructive` mode supplies intent for that build; balanced vegetation handling or `clearSite` never authorizes it. Destructive placement remains bounded to the schematic footprint and retains its preflight, hazard, tool, and edit checks.
+This authorization is limited to that build and the reviewed plant types; it does not establish natural provenance or authorize demolition of terrain or structures. Clearing mode's reviewed vegetation allowance likewise does not produce a separate yes/no prompt, and an explicit `clearSite: true` action value is authorization rather than a request to ask again. Destructive placement is separate: selecting the non-default `destructive` mode supplies intent for that build; clearing vegetation handling or `clearSite` never authorizes it. Destructive placement remains bounded to the schematic footprint and retains its preflight, hazard, tool, and edit checks.
 
-If a separate consent callback is actually invoked for a build path without prior authorization, only the player who requested that still-current operation can answer. The yes/no response is one-shot and expires after 30 seconds; decline, expiry, a stale operation, or interruption cancels that operation before the protected clearing or rebuild proceeds. These callback rules do not mean that balanced vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again.
+If a separate consent callback is actually invoked for a build path without prior authorization, only the player who requested that still-current operation can answer. The yes/no response is one-shot and expires after 30 seconds; decline, expiry, a stale operation, or interruption cancels that operation before the protected clearing or rebuild proceeds. These callback rules do not mean that clearing vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again.
 
 ## Coordinates and orientation
 
@@ -286,7 +292,7 @@ The dialogue below is illustrative, model-mediated interaction—not a parser co
 >
 > **Player:** The build site is uneven. I want to keep this footprint and allow only modest changes. Which mode is safer?
 >
-> **Andy (illustrative, model-mediated):** If inspection confirms a mild, verified natural slope, grading keeps the footprint and elevation fixed within its configured cut, fill, read, and edit limits. It refuses ambiguous or player-built ground and other unsafe or over-budget sites before edits. Balanced is an alternative only if a nearby horizontal site at the requested elevation is acceptable; it searches around that elevation and does not follow the slope.
+> **Andy (illustrative, model-mediated):** If inspection confirms a mild, verified natural slope, grading keeps the footprint and elevation fixed within its configured cut, fill, read, and edit limits. It refuses ambiguous or player-built ground and other unsafe or over-budget sites before edits. Clearing is an alternative only if a nearby horizontal site at the requested elevation is acceptable; it searches around that elevation and does not follow the slope.
 >
 > **Player:** Keep the footprint and request bounded grading at x=120, y=64, z=-30, facing east. Do not switch to demolition if the site is unsafe.
 >

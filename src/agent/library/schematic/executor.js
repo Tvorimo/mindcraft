@@ -2,12 +2,12 @@ import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     isClearableSiteObstruction, schematicAirNames, schematicCellMatches, assertSchematicAttemptCurrent,
-    planDelicateSchematicSite, revalidateBalancedSchematicSite, revalidateDelicateSchematicSite,
+    planDelicateSchematicSite, revalidateClearingSchematicSite, revalidateDelicateSchematicSite,
     schematicCellSatisfied, selectedSchematicPosition, validateDelicatePlacementSupport,
     isSafeDestructiveSiteCell, isSchematicBotSupportPosition, isUnsafeSchematicPreparationHazard,
     snapshotSchematicPlan, schematicSiteLimits } from './site-validation.js';
 import { verifiedSchematicDimensionBounds } from './site-validation.js';
-import { planBalancedSchematicSite } from './planner.js';
+import { planClearingSchematicSite } from './planner.js';
 import { planRaiseSchematicSite, revalidateRaiseCompletedSite, revalidateRaiseEdit,
     revalidateRaiseSchematicSite } from './raise-planner.js';
 import { planTerrainGradingSite } from './terrain-grading.js';
@@ -202,7 +202,7 @@ async function executeSchematicMode(bot, schematic, {
     yieldControl,
     maxWorldReads,
     maxDurationMs,
-} = {}, mode = 'balanced', includeModeMetadata = false) {
+} = {}, mode = 'clearing', includeModeMetadata = false) {
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
         throw new TypeError('vector implementation and one-cell placement adapter are required');
@@ -288,7 +288,7 @@ async function executeSchematicMode(bot, schematic, {
             identity = captureSchematicAttemptIdentity(bot);
             const selectedPlan = mode === 'raise' ? planRaiseSchematicSite : mode === 'destructive' ? planDestructiveSite :
                 mode === 'grading' ? planTerrainGradingSite :
-                    plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planBalancedSchematicSite);
+                    plan ?? (mode === 'delicate' ? planDelicateSchematicSite : planClearingSchematicSite);
             candidate = await selectedPlan(bot, schematic, { ...planOptions, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
                 ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
@@ -310,7 +310,7 @@ async function executeSchematicMode(bot, schematic, {
         check();
         const validationOptions = { Vec3Class, isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
             ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
-        const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateBalancedSchematicSite;
+        const revalidate = mode === 'delicate' ? revalidateDelicateSchematicSite : revalidateClearingSchematicSite;
         const fresh = mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, validationOptions) :
             (mode === 'destructive' || mode === 'grading') ? Object.freeze({ snapshots: candidate.site.snapshots }) :
                 await revalidate(bot, candidate, validationOptions);
@@ -380,8 +380,8 @@ async function executeSchematicMode(bot, schematic, {
             }
         }
         if (clearable.length > 0) {
-            if (mode !== 'balanced') {
-                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only balanced mode may clear reviewed site obstructions');
+            if (mode !== 'clearing') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only clearing mode may clear reviewed site obstructions');
             }
             if (digObstruction === null) {
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Reviewed site obstructions cannot be cleared by this execution adapter');
@@ -403,7 +403,7 @@ async function executeSchematicMode(bot, schematic, {
                 throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Site-clear confirmation was declined, cancelled, expired, or invalidated');
             }
             check();
-            const afterConsent = await revalidateBalancedSchematicSite(bot, candidate, validationOptions);
+            const afterConsent = await revalidateClearingSchematicSite(bot, candidate, validationOptions);
             check();
             if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, fresh.snapshots[index]))) {
                 throw executionError('SCHEMATIC_SITE_CHANGED', 'The source site changed after site-clear confirmation');
@@ -924,11 +924,6 @@ async function executeSchematicMode(bot, schematic, {
     }
 }
 
-/** Backward-compatible entry point for the existing balanced execution contract. */
-export function executeBalancedSchematic(bot, schematic, options = {}) {
-    return executeSchematicMode(bot, schematic, options, 'balanced');
-}
-
 /** Resolve placement mode before starting any world operation. */
 export function executeSchematic(bot, schematic, {
     placementOptions = {}, config, ...executionOptions
@@ -985,7 +980,7 @@ export function executeSchematic(bot, schematic, {
         clearSite: resolved.allowsReviewedVegetationClearing,
         planOptions: { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold,
             strategy: resolved.strategy, step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth },
-    }, 'balanced', true);
+    }, 'clearing', true);
 }
 
 /** Execute only the cells proven missing by a complete fixed-site continuation analysis. */

@@ -3,12 +3,12 @@ const ADDRESS = /^([^,\r\n]{1,64}),\s*(.*)$/s;
 const ACTION_START = /^(?:build|continue)(?:\b|$)/i;
 const FORBIDDEN_PUNCTUATION = new Set(['"', "'", '`', '(', ')', '{', '}', '[', ']', ';', '|', '&', '<', '>', '\\']);
 const SEGMENT = /^[\p{L}\p{N}_.-]+$/u;
-const MODES = new Set(['delicate', 'raise', 'balanced', 'grading', 'destructive']);
+const MODES = new Set(['delicate', 'raise', 'clearing', 'grading', 'destructive']);
 const DIRECTIONS = new Set(['north', 'east', 'south', 'west']);
-const BALANCED_OPTIONS = new Set(['radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']);
+const SEARCH_OPTIONS = new Set(['radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']);
 const GRADING_OPTIONS = new Set(['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits']);
 const INTEGER_OPTIONS = new Set(['radius', 'threshold', 'step', 'bisectDepth', ...GRADING_OPTIONS]);
-const ASSIGNMENT_KEYS = new Set([...BALANCED_OPTIONS, ...GRADING_OPTIONS, 'x', 'y', 'z']);
+const ASSIGNMENT_KEYS = new Set([...SEARCH_OPTIONS, ...GRADING_OPTIONS, 'x', 'y', 'z']);
 
 const error = (message) => ({ kind: 'error', message: `Schematic request refused: ${message}` });
 const isControlCharacter = (character) => {
@@ -113,8 +113,8 @@ function parseBuild(tokens, { bang, natural }) {
 
     const parsedAssignments = parseAssignments(assignments, params);
     if (parsedAssignments.kind === 'error') return parsedAssignments;
-    if ([...parsedAssignments.seen].some((key) => BALANCED_OPTIONS.has(key)) && params.mode !== 'balanced') {
-        return error('balanced search assignments require the balanced mode option.');
+    if ([...parsedAssignments.seen].some((key) => SEARCH_OPTIONS.has(key)) && params.mode !== 'clearing') {
+        return error('search assignments require the clearing mode option.');
     }
     if ([...parsedAssignments.seen].some((key) => GRADING_OPTIONS.has(key)) && params.mode !== 'grading') {
         return error('grading budget assignments require the grading mode option.');

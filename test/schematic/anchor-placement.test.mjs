@@ -172,7 +172,7 @@ test('no-anchor transformed grids retain the existing transformed minimum corner
     }
 });
 
-test('balanced relocation preserves rotated authored anchor and Offset coordinates', async () => {
+test('clearing relocation preserves rotated authored anchor and Offset coordinates', async () => {
     const validated = await readSponge();
     const registry = activeRegistry();
     const target = { x: 40, y: 70, z: -12 };
@@ -198,7 +198,7 @@ test('balanced relocation preserves rotated authored anchor and Offset coordinat
     const writes = [];
     const result = await executeSchematic(bot, transformed, {
         Vec3Class: Vec3, config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
-        placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', threshold: 32 },
+        placementOptions: { mode: 'clearing', radius: 1, strategy: 'all', threshold: 32 },
         placeCell: ({ cell, position }) => {
             assert.deepEqual(cell.position, position);
             writes.push(key(position));

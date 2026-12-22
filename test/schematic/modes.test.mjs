@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { describeSchematicRecovery, executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { assertSchematicEditDoesNotRemoveBotSupport, captureSchematicBlockState,
     isSafeDestructiveSiteCell, isSafeGradingSiteCell, isSchematicBotSupportPosition } from '../../src/agent/library/schematic/site-validation.js';
 
@@ -187,28 +187,28 @@ test('delicate support preflight fails closed when its read budget is exhausted'
     assert.deepEqual(f.digs, []);
 });
 
-test('balanced dispatch keeps reviewed clearing behind complete preflight and exact snapshots', async () => {
+test('clearing dispatch keeps reviewed clearing behind complete preflight and exact snapshots', async () => {
     const f = fixture(['stone'], 'short_grass');
     const result = await executeSchematic(f.bot, f.schematic, {
         ...f.common,
         config: {},
-        placementOptions: { mode: 'balanced', radius: 0 },
+        placementOptions: { mode: 'clearing', radius: 0 },
     });
 
     assert.equal(result.status, 'completed');
-    assert.equal(result.mode, 'balanced');
+    assert.equal(result.mode, 'clearing');
     assert.deepEqual(f.digs, ['0,64,0']);
     assert.deepEqual(f.placed, [0]);
 
     const protectedSite = fixture(['stone'], 'dirt');
     await assert.rejects(executeSchematic(protectedSite.bot, protectedSite.schematic, {
-        ...protectedSite.common, config: {}, placementOptions: { mode: 'balanced', radius: 0 },
+        ...protectedSite.common, config: {}, placementOptions: { mode: 'clearing', radius: 0 },
     }), { code: 'SCHEMATIC_SITE_UNSAFE' });
     assert.deepEqual(protectedSite.digs, []);
     assert.deepEqual(protectedSite.placed, []);
 });
 
-test('balanced two-cell placement applies selected X or Z relocation exactly once', async (t) => {
+test('clearing two-cell placement applies selected X or Z relocation exactly once', async (t) => {
     for (const scenario of [
         { name: 'negative X', extraBlock: null, origin: { x: -1, y: 64, z: 0 }, targets: ['-1,64,0', '0,64,0'] },
         { name: 'negative Z', extraBlock: '-1,64,0', origin: { x: 0, y: 64, z: -1 }, targets: ['0,64,-1', '1,64,-1'] },
@@ -222,7 +222,7 @@ test('balanced two-cell placement applies selected X or Z relocation exactly onc
             let readsAtSelection;
             const result = await executeSchematic(f.bot, f.schematic, {
                 ...f.common, config: {},
-                placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', selection: 'first_valid' },
+                placementOptions: { mode: 'clearing', radius: 1, strategy: 'all', selection: 'first_valid' },
                 onSiteSelected: () => { readsAtSelection = f.reads.length; },
                 placeCell: ({ cell, position }) => {
                     assert.deepEqual(cell.position, position);
@@ -244,7 +244,7 @@ test('balanced two-cell placement applies selected X or Z relocation exactly onc
     }
 });
 
-test('balanced relocation clears, places and confirms only the selected footprint, including after recovery', async () => {
+test('clearing relocation clears, places and confirms only the selected footprint, including after recovery', async () => {
     const f = fixture(['stone', 'stone']);
     f.world.set('1,64,0', block('chest'));
     f.world.set('-1,64,0', block('short_grass'));
@@ -254,7 +254,7 @@ test('balanced relocation clears, places and confirms only the selected footprin
     const execution = {
         ...f.common,
         config: {},
-        placementOptions: { mode: 'balanced', radius: 1, strategy: 'all', selection: 'first_valid' },
+        placementOptions: { mode: 'clearing', radius: 1, strategy: 'all', selection: 'first_valid' },
         onSiteSelected: ({ origin }) => { selected = origin; },
         digObstruction: ({ cell, position }) => {
             assert.deepEqual(cell.position, position);
@@ -292,18 +292,18 @@ test('balanced relocation clears, places and confirms only the selected footprin
     assert.equal(f.world.has('-2,64,0'), false);
 });
 
-test('balanced relocation reports the selected obstruction position for consent', async () => {
+test('clearing relocation edits only the selected obstruction without a redundant prompt', async () => {
     const f = fixture(['stone', 'stone']);
     f.world.set('1,64,0', block('chest'));
     f.world.set('-1,64,0', block('short_grass'));
-    let reviewed;
-    const result = await executeBalancedSchematic(f.bot, f.schematic, {
-        ...f.common,
-        planOptions: { radius: 1, strategy: 'all' },
-        requestClearConsent: ({ obstructions }) => { reviewed = obstructions; return true; },
+    let prompts = 0;
+    const result = await executeSchematic(f.bot, f.schematic, {
+        ...f.common, config: {},
+        placementOptions: { mode: 'clearing', radius: 1, strategy: 'all' },
+        requestClearConsent: () => { prompts++; return true; },
     });
     assert.equal(result.status, 'completed');
-    assert.deepEqual(reviewed.map(({ position }) => key(position)), ['-1,64,0']);
+    assert.equal(prompts, 0);
     assert.deepEqual(f.digs, ['-1,64,0']);
     assert.equal(f.world.get('1,64,0').name, 'chest');
 });

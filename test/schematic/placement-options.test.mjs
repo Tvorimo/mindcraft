@@ -44,7 +44,7 @@ test('schematic settings are absent and the resolver uses built-in defaults', ()
 
 test('each setting resolves to its corresponding effective option and records its source', () => {
     const configured = {
-        schematic_placement_mode: 'balanced',
+        schematic_placement_mode: 'clearing',
         schematic_continuation_policy: 'allow',
         schematic_search_radius: 6,
         schematic_search_threshold: 21,
@@ -53,7 +53,7 @@ test('each setting resolves to its corresponding effective option and records it
         schematic_search_policy: 'exhaustive',
         schematic_search_bisect_depth: 3,
         schematic_search_options: 4,
-        schematic_search_max_tier: 'balanced',
+        schematic_search_max_tier: 'clearing',
         schematic_search_min_spacing: 12,
         schematic_grading_max_cut: 5,
         schematic_grading_max_fill: 6,
@@ -63,9 +63,9 @@ test('each setting resolves to its corresponding effective option and records it
     const result = resolveSchematicPlacementOptions({}, configured);
     assert.deepEqual(Object.fromEntries(Object.entries(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
         .map(([key]) => [key, result[key]])), {
-        mode: 'balanced', continuationPolicy: 'allow', radius: 6, threshold: 21,
+        mode: 'clearing', continuationPolicy: 'allow', radius: 6, threshold: 21,
         strategy: 'bisect', step: 5, selection: 'exhaustive', bisectDepth: 3,
-        options: 4, maxTier: 'balanced', minSpacing: 12,
+        options: 4, maxTier: 'clearing', minSpacing: 12,
         gradingMaxCut: 5, gradingMaxFill: 6, gradingMaxReads: 8192, gradingMaxEdits: 256,
     });
     assert.equal(result.modeSource, 'settings');
@@ -75,7 +75,7 @@ test('each setting resolves to its corresponding effective option and records it
 
 test('named arguments override settings, which override defaults, independently for all eight fields', () => {
     const configured = {
-        schematic_placement_mode: 'balanced', schematic_continuation_policy: 'deny',
+        schematic_placement_mode: 'clearing', schematic_continuation_policy: 'deny',
         schematic_search_radius: 6, schematic_search_threshold: 19,
         schematic_search_strategy: 'all', schematic_search_step: 4,
         schematic_search_policy: 'exhaustive', schematic_search_bisect_depth: 1,
@@ -104,9 +104,9 @@ test('named arguments override settings, which override defaults, independently 
 
 test('omitted and null named fields inherit settings or defaults without discarding radius zero', () => {
     const fromSettings = resolveSchematicPlacementOptions({ mode: null, radius: null }, {
-        schematic_placement_mode: 'balanced', schematic_search_radius: 7,
+        schematic_placement_mode: 'clearing', schematic_search_radius: 7,
     });
-    assert.equal(fromSettings.mode, 'balanced');
+    assert.equal(fromSettings.mode, 'clearing');
     assert.equal(fromSettings.modeSource, 'settings');
     assert.equal(fromSettings.radius, 7);
 
@@ -177,8 +177,8 @@ test('invalid numeric bounds, enum values, and non-integer numeric arguments are
         ['radius', -1], ['radius', 17], ['threshold', 0], ['threshold', 4098],
         ['step', 0], ['step', 17], ['bisectDepth', -1], ['bisectDepth', 4], ['radius', 1.2],
         ['options', 0], ['options', 6], ['options', 1.5], ['minSpacing', 1], ['minSpacing', 33],
-        ['minSpacing', 2.5], ['maxTier', 'clearing'],
-        ['mode', 'unknown'], ['mode', 'BALANCED'], ['continuationPolicy', 'later'],
+        ['minSpacing', 2.5],
+        ['mode', 'unknown'], ['mode', 'BALANCED'], ['mode', 'balanced'], ['continuationPolicy', 'later'],
         ['strategy', 'random'], ['selection', 'best'],
     ];
     for (const [key, value] of invalidArguments) {
@@ -192,11 +192,11 @@ test('destructive and grading remain distinct after settings and command mode pr
     assert.equal(resolveSchematicPlacementOptions({ mode: 'delicate' }, { schematic_placement_mode: 'grading' }).mode, 'delicate');
 });
 
-test('effective balanced configuration conveys vegetation-clearing intent; delicate and raise never do', () => {
-    assert.equal(resolveSchematicPlacementOptions({}, { schematic_placement_mode: 'balanced' })
+test('effective clearing mode enables reviewed vegetation clearing; delicate and raise never do', () => {
+    assert.equal(resolveSchematicPlacementOptions({}, { schematic_placement_mode: 'clearing' })
         .allowsReviewedVegetationClearing, true);
     for (const mode of ['delicate', 'raise']) {
-        assert.equal(resolveSchematicPlacementOptions({ mode }, { schematic_placement_mode: 'balanced' })
+        assert.equal(resolveSchematicPlacementOptions({ mode }, { schematic_placement_mode: 'clearing' })
             .allowsReviewedVegetationClearing, false);
     }
     assert.equal(resolveSchematicPlacementOptions({}, {}).allowsReviewedVegetationClearing, false);
@@ -219,10 +219,15 @@ test('grading budgets follow command, settings, and built-in precedence independ
         resolveSchematicPlacementOptions({}, {}).gradingMaxEdits], [2, 2, 4096, 128]);
 });
 
-test('removed balanced search keys are not configuration aliases', () => {
-    const resolved = resolveSchematicPlacementOptions({}, { schematic_balanced_radius: 12 });
-    assert.equal(resolved.radius, DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius);
-    assert.equal(resolved.sources.radius, 'default');
+test('removed balanced search keys are rejected instead of silently ignored or aliased', () => {
+    for (const key of ['schematic_balanced_radius', 'schematic_balanced_threshold',
+        'schematic_balanced_strategy', 'schematic_balanced_step', 'schematic_balanced_policy',
+        'schematic_balanced_bisect_depth']) {
+        assert.throws(() => resolveSchematicPlacementOptions({ radius: 2 }, { [key]: 12 }),
+            { code: 'SCHEMATIC_INVALID_CONFIG', field: key });
+        assert.throws(() => resolveSchematicPlacementOptions({ [key]: 12 }, {}),
+            { code: 'SCHEMATIC_INVALID_OPTION', field: key });
+    }
 });
 
 test('grading budgets accept zero vertical depths and exact positive safe-integer boundaries', () => {

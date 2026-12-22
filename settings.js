@@ -62,7 +62,7 @@ const settings = {
     "log_all_prompts": false, // log ALL prompts to file
 
     // "schematics_dir": "schematics/packs", // compiled schematics directory; SCHEMATICS_DIR env var takes precedence
-    // "schematic_placement_mode": "delicate", // delicate, raise, balanced, grading, or destructive
+    // "schematic_placement_mode": "delicate", // delicate, raise, clearing, grading, or destructive
     // "schematic_continuation_policy": "ask", // ask, allow, deny, or off
     // "schematic_search_radius": 4, // integer from 0 to 16 blocks
     // "schematic_search_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
@@ -71,7 +71,7 @@ const settings = {
     // "schematic_search_policy": "first_valid", // first_valid or exhaustive
     // "schematic_search_bisect_depth": 2, // integer from 0 to 3
     // "schematic_search_options": 1, // integer from 1 to 5 alternatives
-    // "schematic_search_max_tier": "grading", // delicate, raise, balanced, grading, or destructive
+    // "schematic_search_max_tier": "grading", // delicate, raise, clearing, grading, or destructive
     // "schematic_search_min_spacing": 6, // integer from 2 to 32 horizontal blocks
     // "schematic_grading_max_cut": 2, // nonnegative cut depth in blocks; zero disables cutting
     // "schematic_grading_max_fill": 2, // nonnegative fill depth in blocks; zero disables filling

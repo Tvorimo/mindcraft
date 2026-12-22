@@ -88,7 +88,7 @@ test('punctuation-free guide examples parse into registered named commands', asy
     assert.deepEqual(commands, new Set(['!buildSchematic', '!continueSchematic']),
         'direct examples should cover builds and explicit continuation, without action-only syntax');
     const builds = parsedExamples.filter(({ commandName }) => commandName === '!buildSchematic');
-    for (const mode of ['balanced', 'grading', 'destructive', 'delicate', 'raise']) {
+    for (const mode of ['clearing', 'grading', 'destructive', 'delicate', 'raise']) {
         assert.ok(builds.some(({ params }) => params.mode === mode), `direct examples omit ${mode} build semantics`);
     }
     assert.ok(builds.every(({ params }) => !Object.hasOwn(params, 'clearSite')),
@@ -133,7 +133,7 @@ test('punctuation-free guide examples parse into registered named commands', asy
     const { pack, name, ...advancedOptions } = parsedAdvanced.params;
     assert.ok(pack && name, 'the grammar fixture must include a selection without requiring a live pack');
     assert.deepEqual(advancedOptions, {
-        mode: 'balanced', radius: 3, threshold: 8,
+        mode: 'clearing', radius: 3, threshold: 8,
         strategy: 'all', step: 2, selection: 'exhaustive', bisectDepth: 1,
     });
 });
@@ -294,7 +294,7 @@ test('end-to-end player workflow stays illustrative, ordered, supported, and nav
         'not evidence that I have them', 'after fresh checks succeed', '24 oak planks in inventory and 12 in an accessible chest',
         '36 observed planks against the preview\'s 32-plank estimate', 'If a chest cannot be reached',
         'mild, verified natural slope', 'grading keeps the footprint and elevation fixed',
-        'Balanced is an alternative only if a nearby horizontal site', 'does not follow the slope',
+        'Clearing is an alternative only if a nearby horizontal site', 'does not follow the slope',
         'supported addressed build request is', 'replace the example selection with the exact catalog entry',
         'not destructive intent or blanket clearing permission', 'only your response to that current operation applies',
         'decline, expiry, stale response, or interruption does not authorize it to proceed',
@@ -337,8 +337,8 @@ test('placement scenarios parse supported requests and distinguish per-build int
         : undefined;
     assert.ok(section, 'guide is missing the placement-mode cookbook');
 
-    const examples = [...section.matchAll(/^- \*\*(Delicate|Raise|Balanced|Grading|Destructive) —[^\n]*Direct request: `([^`]+)`$/gm)];
-    assert.deepEqual(examples.map(([, label]) => label), ['Delicate', 'Raise', 'Balanced', 'Grading', 'Destructive'],
+    const examples = [...section.matchAll(/^- \*\*(Delicate|Raise|Clearing|Grading|Destructive) —[^\n]*Direct request: `([^`]+)`$/gm)];
+    assert.deepEqual(examples.map(([, label]) => label), ['Delicate', 'Raise', 'Clearing', 'Grading', 'Destructive'],
         'placement scenarios should each provide one supported direct request');
     for (const [, label, request] of examples) {
         const parsed = parseSchematicRequest(request, { botName: 'Andy', knownBotNames: [] });
@@ -368,27 +368,28 @@ test('placement scenarios parse supported requests and distinguish per-build int
     for (const semantic of [
         'registered build action, not on the direct chat forms',
         '"clearSite":true', 'reviewed ordinary-vegetation allowlist',
-        'Balanced mode\'s reviewed vegetation allowance likewise does not produce a separate yes/no prompt',
+        'Clearing mode\'s reviewed vegetation allowance likewise does not produce a separate yes/no prompt',
         'an explicit `clearSite: true` action value is authorization rather than a request to ask again',
-        'balanced vegetation handling or `clearSite` never authorizes it',
+        'clearing vegetation handling or `clearSite` never authorizes it',
         'without prior authorization', 'only the player who requested that still-current operation can answer',
         'one-shot and expires after 30 seconds', 'decline, expiry, a stale operation, or interruption cancels that operation',
-        'do not mean that balanced vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again',
+        'do not mean that clearing vegetation allowance, `clearSite: true`, or an explicitly selected non-default `destructive` mode prompts again',
     ]) assert.ok(clearSiteSection.includes(semantic), `clear-site/consent explanation omits ${semantic}`);
 });
 
-test('guide configuration covers the twelve supported keys, defaults, and bounds', async () => {
+test('guide configuration covers the supported keys, defaults, and bounds', async () => {
     const guide = await readRootFile('schematics/USER_GUIDE.md');
     const keys = [
-        'schematic_placement_mode', 'schematic_continuation_policy', 'schematic_balanced_radius',
-        'schematic_balanced_threshold', 'schematic_balanced_strategy', 'schematic_balanced_step',
-        'schematic_balanced_policy', 'schematic_balanced_bisect_depth',
+        'schematic_placement_mode', 'schematic_continuation_policy', 'schematic_search_radius',
+        'schematic_search_threshold', 'schematic_search_strategy', 'schematic_search_step',
+        'schematic_search_policy', 'schematic_search_bisect_depth', 'schematic_search_options',
+        'schematic_search_max_tier', 'schematic_search_min_spacing',
         'schematic_grading_max_cut', 'schematic_grading_max_fill',
         'schematic_grading_max_reads', 'schematic_grading_max_edits',
     ];
     for (const key of keys) assert.ok(guide.includes(`| \`${key}\` |`), `guide omits configuration row ${key}`);
     for (const documentedValue of [
-        '`delicate`', '`raise`', '`balanced`', '`grading`', '`destructive`', '`ask`', '`allow`', '`deny`', '`off`',
+        '`delicate`', '`raise`', '`clearing`', '`grading`', '`destructive`', '`ask`', '`allow`', '`deny`', '`off`',
         '`0`–`16`', '`1`–`4097`', '`stepped`', '`all`', '`bisect`', '`1`–`16`', '`first_valid`', '`exhaustive`', '`0`–`3`',
         '`2`', '`4096`', '`128`', '`gradingMaxCut`', '`gradingMaxFill`', '`gradingMaxReads`', '`gradingMaxEdits`',
         'explicit named command option → local setting → built-in default',
@@ -402,7 +403,7 @@ test('guide explains bounded-mode safety, explicit demolition, recovery, and off
         'rejects ambiguous/player-built terrain', 'budget overflow before the first edit',
         'fresh preflight', 'uncertain work', 'do not certify live Minecraft physics',
     ]) assert.ok(guide.toLowerCase().includes(phrase.toLowerCase()), `guide omits ${phrase}`);
-    assert.match(guide, /(?:`clearSite`|clearSite) and balanced vegetation authorization never authorize demolition/i);
+    assert.match(guide, /(?:`clearSite`|clearSite) and clearing vegetation authorization never authorize demolition/i);
     assert.doesNotMatch(guide, /not yet enabled|destructive placement is not implemented|grading is also deferred/i);
 });
 
@@ -415,7 +416,7 @@ test('settings has one complete inert schematic defaults reference block', async
     const settings = await readRootFile('settings.js');
     const keysAndEntries = [
         ['schematics_dir', '"schematics/packs"', 'compiled schematics directory; SCHEMATICS_DIR env var takes precedence'],
-        ['schematic_placement_mode', '"delicate"', 'delicate, raise, balanced, grading, or destructive'],
+        ['schematic_placement_mode', '"delicate"', 'delicate, raise, clearing, grading, or destructive'],
         ['schematic_continuation_policy', '"ask"', 'ask, allow, deny, or off'],
         ['schematic_search_radius', '4', 'integer from 0 to 16 blocks'],
         ['schematic_search_threshold', '9', 'strict full-grid mismatch threshold, integer from 1 to 4097'],
@@ -424,7 +425,7 @@ test('settings has one complete inert schematic defaults reference block', async
         ['schematic_search_policy', '"first_valid"', 'first_valid or exhaustive'],
         ['schematic_search_bisect_depth', '2', 'integer from 0 to 3'],
         ['schematic_search_options', '1', 'integer from 1 to 5 alternatives'],
-        ['schematic_search_max_tier', '"grading"', 'delicate, raise, balanced, grading, or destructive'],
+        ['schematic_search_max_tier', '"grading"', 'delicate, raise, clearing, grading, or destructive'],
         ['schematic_search_min_spacing', '6', 'integer from 2 to 32 horizontal blocks'],
         ['schematic_grading_max_cut', '2', 'nonnegative cut depth in blocks; zero disables cutting'],
         ['schematic_grading_max_fill', '2', 'nonnegative fill depth in blocks; zero disables filling'],

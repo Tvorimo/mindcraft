@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { cancelSchematicExecution, describeSchematicRecovery, executeBalancedSchematic, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { cancelSchematicExecution, describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+
+function executeClearingForTest(bot, schematic, options) {
+    return executeSchematic(bot, schematic, { ...options, config: {},
+        placementOptions: { mode: 'clearing', radius: 0, threshold: 9 } });
+}
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
@@ -66,7 +71,7 @@ test('eligible interruption cleans first and resumes the same source/site with r
         f.world.set(key(cell.position), block(cell.name));
         if (cell.index === 0) bot.interrupt_code = true;
     };
-    const first = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common,
+    const first = await executeClearingForTest(f.bot, f.schematic, { ...f.common,
         isTemporaryInterruption: () => true });
     assert.equal(first.status, 'interrupted');
     assert.deepEqual(first.completedWork, [0]);
@@ -75,7 +80,7 @@ test('eligible interruption cleans first and resumes the same source/site with r
     assert.deepEqual(f.placed, [0]);
 
     f.bot.interrupt_code = false;
-    const resumed = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: first.recovery });
+    const resumed = await executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: first.recovery });
     assert.equal(resumed.status, 'completed');
     assert.deepEqual(resumed.completedWork, [0, 1]);
     assert.deepEqual(f.placed, [0, 1]);
@@ -89,19 +94,19 @@ test('explicit cancellation and replacement invalidate pending recovery', async 
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
         };
-        const paused = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+        const paused = await executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
         if (reason === 'explicit-stop') cancelSchematicExecution(f.bot, paused.recovery, reason);
         else {
             // A replacement must not silently clear an ongoing interruption.
-            await assert.rejects(executeBalancedSchematic(f.bot, { ...f.schematic },
+            await assert.rejects(executeClearingForTest(f.bot, { ...f.schematic },
                 { ...f.common, sourceIdentity: 'replacement-source' }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
             f.bot.interrupt_code = false;
-            const replacement = await executeBalancedSchematic(f.bot, { ...f.schematic },
+            const replacement = await executeClearingForTest(f.bot, { ...f.schematic },
                 { ...f.common, sourceIdentity: 'replacement-source' });
             assert.equal(replacement.status, 'completed');
         }
         f.bot.interrupt_code = false;
-        await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: paused.recovery }),
+        await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: paused.recovery }),
             { code: 'SCHEMATIC_RECOVERY_INVALID' });
     }
 });
@@ -120,10 +125,10 @@ test('death, disconnect and world/dimension transitions invalidate paused recove
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
         };
-        const paused = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+        const paused = await executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
         transition(f.bot);
         f.bot.interrupt_code = false;
-        await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: paused.recovery }),
+        await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: paused.recovery }),
             { code: 'SCHEMATIC_RECOVERY_INVALID' });
     });
 });
@@ -133,9 +138,9 @@ test('one active builder operation is enforced and replacement cannot revive its
     let resolvePlace;
     const pending = new Promise((resolve) => { resolvePlace = resolve; });
     f.common.placeCell = async () => pending;
-    const running = executeBalancedSchematic(f.bot, f.schematic, f.common);
+    const running = executeClearingForTest(f.bot, f.schematic, f.common);
     await new Promise((resolve) => setImmediate(resolve));
-    await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_OPERATION_BUSY' });
+    await assert.rejects(executeClearingForTest(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_OPERATION_BUSY' });
     resolvePlace();
     await assert.rejects(running, { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
     assert.deepEqual(f.placed, []);
@@ -145,12 +150,12 @@ test('unsafe obstructions and unknown blocks fail closed without digging or plac
     const chest = fixture(1, 'chest');
     let writes = 0;
     chest.common.placeCell = async () => { writes++; };
-    await assert.rejects(executeBalancedSchematic(chest.bot, chest.schematic, chest.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    await assert.rejects(executeClearingForTest(chest.bot, chest.schematic, chest.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
     assert.equal(writes, 0);
 
     const unloaded = fixture(1);
     unloaded.bot.blockAt = () => null;
-    await assert.rejects(executeBalancedSchematic(unloaded.bot, unloaded.schematic, unloaded.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    await assert.rejects(executeClearingForTest(unloaded.bot, unloaded.schematic, unloaded.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
     assert.equal(writes, 0);
 });
 
@@ -158,13 +163,13 @@ test('actual placement and cleanup failures are propagated', async () => {
     const buildFailure = new Error('place failed');
     const failedBuild = fixture(1);
     failedBuild.common.placeCell = async () => { throw buildFailure; };
-    await assert.rejects(executeBalancedSchematic(failedBuild.bot, failedBuild.schematic, failedBuild.common),
+    await assert.rejects(executeClearingForTest(failedBuild.bot, failedBuild.schematic, failedBuild.common),
         (error) => error === buildFailure);
 
     const cleanupFailure = new Error('cleanup failed');
     const failedCleanup = fixture(1);
     failedCleanup.common.cleanup = async () => { throw cleanupFailure; };
-    await assert.rejects(executeBalancedSchematic(failedCleanup.bot, failedCleanup.schematic, failedCleanup.common),
+    await assert.rejects(executeClearingForTest(failedCleanup.bot, failedCleanup.schematic, failedCleanup.common),
         (error) => error === cleanupFailure);
 });
 
@@ -177,11 +182,11 @@ test('resume freshly validates retained site and context before more edits', asy
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
         };
-        const paused = await executeBalancedSchematic(f.bot, f.schematic, { ...f.common,
+        const paused = await executeClearingForTest(f.bot, f.schematic, { ...f.common,
             options: { rotation: 0 }, isTemporaryInterruption: () => true });
         f.bot.interrupt_code = false;
         if (change === 'site') f.world.set(key(f.schematic.cells[1].position), block('chest'));
-        await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: paused.recovery,
+        await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: paused.recovery,
             sourceIdentity: change === 'source' ? 'other-source' : f.schematic,
             options: { rotation: change === 'options' ? 90 : 0 } }),
         { code: change === 'site' ? 'SCHEMATIC_SITE_CHANGED' : 'SCHEMATIC_RECOVERY_INVALID' });
@@ -202,11 +207,11 @@ test('cancellation and world changes during cleanup cannot return recoverable wo
             bot.interrupt_code = true;
         };
         f.common.cleanup = async ({ recovery }) => { handle = recovery; cleanupStarted(); await pending; };
-        const running = executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+        const running = executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
         await started;
         if (change === 'cancel') cancelSchematicExecution(f.bot);
         else if (change === 'replacement') {
-            await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_OPERATION_BUSY' });
+            await assert.rejects(executeClearingForTest(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_OPERATION_BUSY' });
         } else if (change === 'world') f.bot.world = {};
         else f.bot.emit(change === 'disconnect' ? 'end' : 'death');
         releaseCleanup();
@@ -214,7 +219,7 @@ test('cancellation and world changes during cleanup cannot return recoverable wo
             error.errors.some((entry) => entry.code === 'SCHEMATIC_RECOVERY_INVALID'));
         assert.equal(describeSchematicRecovery(handle).invalidated, true);
         f.bot.interrupt_code = false;
-        await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: handle }),
+        await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: handle }),
             { code: 'SCHEMATIC_RECOVERY_INVALID' });
     });
 });
@@ -227,7 +232,7 @@ test('a transient stop failure during cancellation is reported after cleanup', a
     let stopCalls = 0;
     f.common.stop = () => { if (++stopCalls === 1) throw stopFailure; };
     f.common.placeCell = async () => pending;
-    const running = executeBalancedSchematic(f.bot, f.schematic, f.common);
+    const running = executeClearingForTest(f.bot, f.schematic, f.common);
     await new Promise((resolve) => setImmediate(resolve));
     cancelSchematicExecution(f.bot);
     releasePlace();
@@ -246,12 +251,12 @@ test('interrupted cleanup failure invalidates recovery and reports the actual er
         bot.interrupt_code = true;
     };
     f.common.cleanup = async ({ recovery }) => { handle = recovery; throw cleanupFailure; };
-    await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true }),
+    await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true }),
         (error) => error instanceof AggregateError && error.errors.includes(cleanupFailure) &&
             error.errors.some((entry) => entry.code === 'SCHEMATIC_CLEAR_CANCELLED'));
     assert.equal(describeSchematicRecovery(handle).invalidated, true);
     f.bot.interrupt_code = false;
-    await assert.rejects(executeBalancedSchematic(f.bot, f.schematic, { ...f.common, recovery: handle }),
+    await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, recovery: handle }),
         { code: 'SCHEMATIC_RECOVERY_INVALID' });
 });
 
@@ -326,7 +331,7 @@ test('stop failures during pending cleanup remain reported', async () => {
         bot.interrupt_code = true;
     };
     f.common.cleanup = async () => { cleanupStarted(); await pending; };
-    const running = executeBalancedSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+    const running = executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
     await started;
     cancelSchematicExecution(f.bot);
     releaseCleanup();
