@@ -44,6 +44,7 @@
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\" \"test/schematic/*.test.mjs\"",
         "test:schematic": "node --test \"test/schematic/*.test.mjs\"",
+        "test:schematic:compiler-shopping-list": "node --test test/schematic/compiler-shopping-list.test.mjs",
         "test:ownership": "node --test test/schematic/ownership.test.mjs",
         "test:agent": "node --test \"test/schematic/*.test.mjs\" && node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" \"test/schematic/*.test.mjs\" && node tests/agent/run.js",
