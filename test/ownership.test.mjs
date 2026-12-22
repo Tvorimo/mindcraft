@@ -34,6 +34,15 @@ test('player schematic requests dispatch through runtime parsing and registered 
     }
 });
 
+test('remembered destructive options cannot acquire execution consent through selection', () => {
+    assert.match(actionsSource, /destructiveIntent:\s*!selectionSnapshot\s*&&/,
+        'selecting a remembered destructive candidate must not become direct destructive intent');
+    assert.match(actionsSource, /requestDestructiveConsent:\s*\(\{\s*identity,\s*footprint,\s*occupied\s*\}\)\s*=>\s*agent\.requestSchematicConsent/,
+        'the registered runtime action must route destructive execution through explicit player consent');
+    assert.match(executorSource, /if\s*\(!authorized\)\s*\{\s*authorized\s*=\s*await requestDestructiveConsent/,
+        'the executor owns the separate approval checkpoint before demolition');
+});
+
 test('candidate and live operation state stay separate from durable session and operation records', () => {
     assert.match(actionsSource, /const schematicBuilds = new WeakMap\(\)/,
         'active schematic build state must be scoped to its live agent');

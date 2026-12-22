@@ -100,6 +100,11 @@ test('stale snapshots and changed source, attempt, session, world, or orientatio
         { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
     assert.equal(memory.hasRecord(), false);
 
+    publish(memory, [candidate(1, { snapshot: { plan: { origin: { x: 101, y: 64, z: -20 } }, snapshots: [{ name: 'air' }] } })]);
+    assert.throws(() => memory.consumeOption(1, identity, { validateSnapshot: () => false }),
+        { code: 'SCHEMATIC_SITE_MEMORY_STALE' }, 'a stale option is refused at consumption as well as lookup');
+    assert.equal(memory.hasRecord(), false, 'failed stale revalidation consumes and invalidates the selectable list');
+
     const changes = [
         { sourceIdentity: {} }, { attemptIdentity: {} }, { sessionGeneration: {} },
         { worldKey: 'server:nether' }, { orientation: 'south' },

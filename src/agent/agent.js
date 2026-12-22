@@ -1,3 +1,4 @@
+import process from 'node:process';
 import { History } from './history.js';
 import { Coder } from './coder.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
@@ -172,7 +173,7 @@ export class Agent {
             } catch (error) {
                 console.error('Error handling message:', error);
             }
-        }
+        };
 
 		this.respondFunc = respondFunc;
 
@@ -214,6 +215,7 @@ export class Agent {
         // auto-eat started one at 14 food with a zombie in its face. It waits until nothing hostile is in reach
         // and no fight is on; a bot that is starving eats all the same
         const eat = this.bot.autoEat.eat;
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         this.bot.autoEat.eat = async (...args) => {
             const bot = this.bot;
             if (bot.food > 6 && bot.entity) {
@@ -402,7 +404,7 @@ export class Agent {
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (res.trim().length === 0) {
-                console.warn('no response')
+                console.warn('no response');
                 break; // empty response ends loop
             }
 
@@ -500,6 +502,7 @@ export class Agent {
      * @param {string} message - what the bot said.
      * @param {Object} command - the command it used, if any, shown after the message as settings.show_command_syntax says.
      */
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     async routeResponse(to_player, message, command=null) {
         if (this.shut_up) return;
         let command_text = '';
@@ -608,6 +611,7 @@ export class Agent {
                 this.cleanKill(msg);
             }
         });
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         this.bot.on('messagestr', async (message, _, jsonMsg) => {
             if (jsonMsg.translate && jsonMsg.translate.startsWith('death') && message.startsWith(this.name)) {
                 console.log('Agent died: ', message);

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import process from 'node:process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,10 +24,11 @@ const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
 
-function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false, shoppingSummary = null } = {}) {
+function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false, shoppingSummary = null,
+    targetName = 'stone' } = {}) {
     const palette = compound('Palette', airMargins
-        ? [tag(3, 'minecraft:air', int(0)), tag(3, 'minecraft:stone', int(1))]
-        : [tag(3, 'minecraft:stone', int(0))]);
+        ? [tag(3, 'minecraft:air', int(0)), tag(3, `minecraft:${targetName}`, int(1))]
+        : [tag(3, `minecraft:${targetName}`, int(0))]);
     const blockData = new Array(width * height * depth).fill(0);
     if (airMargins) blockData[Math.floor(blockData.length / 2)] = 1;
     const metadata = shoppingSummary === null ? [] : [compound('Metadata', [compound('MindcraftShoppingList', [
@@ -48,13 +51,15 @@ function makeBot({ interruptFirstPlacement = false } = {}) {
     const air = { name: 'air', stateId: 0, states: [], schematicStates: [{ stateId: 0, properties: {} }] };
     const stone = { name: 'stone', stateId: 1, states: [], drops: [1], schematicStates: [{ stateId: 1, properties: {} }] };
     const shortGrass = { name: 'short_grass', stateId: 2, states: [], schematicStates: [{ stateId: 2, properties: {} }] };
+    const dirt = { name: 'dirt', stateId: 3, defaultState: 3, states: [], boundingBox: 'block',
+        schematicStates: [{ stateId: 3, properties: {} }] };
     const stoneItem = { id: 1, name: 'stone' };
     const registry = { version: { dataVersion: 1234 }, items: [undefined, stoneItem], itemsByName: { stone: stoneItem },
-        blocksByName: { air, stone, short_grass: shortGrass }, blocksByStateId: { 0: air, 1: stone, 2: shortGrass } };
+        blocksByName: { air, stone, short_grass: shortGrass, dirt }, blocksByStateId: { 0: air, 1: stone, 2: shortGrass, 3: dirt } };
     const world = new Map();
     const key = (position) => `${position.x},${position.y},${position.z}`;
-    const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : name === 'short_grass' ? 2 : 0, position,
-        diggable: true, boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) });
+    const makeBlock = (name, position) => ({ name, stateId: name === 'stone' ? 1 : name === 'short_grass' ? 2 : name === 'dirt' ? 3 : 0, position,
+        diggable: true, hardness: 1, boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) });
     const bot = new EventEmitter();
     bot.world = {};
     bot._client = new EventEmitter();
@@ -74,10 +79,10 @@ function makeBot({ interruptFirstPlacement = false } = {}) {
     bot.equip = async () => {};
     bot.lookAt = async () => {};
     bot.blockAt = (position) => world.get(key(position)) ?? makeBlock('air', new TestVec3(position.x, position.y, position.z));
-    bot.dig = async (block) => world.set(key(block.position), makeBlock('air', block.position));
+    bot.dig = (block) => world.set(key(block.position), makeBlock('air', block.position));
     world.set('0,63,0', makeBlock('stone', new TestVec3(0, 63, 0)));
     let placements = 0;
-    bot.placeBlock = async (support, face) => {
+    bot.placeBlock = (support, face) => {
         const position = new TestVec3(support.position.x + face.x, support.position.y + face.y, support.position.z + face.z);
         world.set(key(position), makeBlock('stone', position));
         placements++;
@@ -172,6 +177,63 @@ test('registered site discovery is read-only and its remembered option is freshl
     });
 });
 
+test('remembered destructive discovery remains advisory until separate explicit consent', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        fixture.bot.entity.position = new TestVec3(10.5, 64, 10.5);
+        fixture.bot.game.gameMode = 'creative';
+        fixture.bot.game.minY = 0;
+        fixture.bot.game.height = 128;
+        fixture.bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: 0, height: 128 } };
+        fixture.world.set('10,63,10', { name: 'stone', stateId: 1, position: new TestVec3(10, 63, 10),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        fixture.world.set('0,64,0', { name: 'stone', stateId: 1, position: new TestVec3(0, 64, 0),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        const agent = fakeAgent(fixture.bot, root);
+        agent.demolitionPrompts = 0;
+        agent.requestSchematicConsent = () => { agent.demolitionPrompts++; return false; };
+
+        const discovered = await executeCommand(agent, buildCommand('!findSchematicSite', {
+            pack: 'synthetic-pack', name: 'test-hall', x: 0, y: 64, z: 0,
+            options: 1, maxTier: 'destructive', radius: 0,
+        }));
+        assert.match(discovered, /\[destructive\]/);
+        assert.match(discovered, /requires separate demolition confirmation/i);
+        assert.equal(agent.demolitionPrompts, 0, 'read-only discovery cannot acquire demolition consent');
+        assert.equal(fixture.placements, 0);
+        assert.equal(fixture.world.get('0,64,0').name, 'stone');
+
+        const selected = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
+        assert.match(selected, /consent was declined/i);
+        assert.equal(agent.demolitionPrompts, 1, 'selection must request separate explicit approval');
+        assert.equal(fixture.placements, 0, 'declined consent cannot mutate the discovered footprint');
+        assert.equal(fixture.world.get('0,64,0').name, 'stone');
+    }, syntheticSchematic({ targetName: 'dirt' }));
+});
+
+test('prefix collisions are refused at command resolution without selecting a fallback', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const second = path.join(root, 'synthetic-pack', '02_other');
+        const first = path.join(root, 'synthetic-pack', '02_pagoda');
+        const prefixLookalike = path.join(root, 'synthetic-pack', '020_not_a_match');
+        await fs.mkdir(first, { recursive: true });
+        await fs.mkdir(second, { recursive: true });
+        await fs.mkdir(prefixLookalike, { recursive: true });
+        await fs.writeFile(path.join(first, '1.21.6.schem'), syntheticSchematic());
+        await fs.writeFile(path.join(second, '1.21.6.schem'), syntheticSchematic());
+        await fs.writeFile(path.join(prefixLookalike, '1.21.6.schem'), syntheticSchematic());
+        const agent = fakeAgent(makeBot().bot, root);
+
+        const result = await executeCommand(agent, buildCommand('!findSchematicSite', {
+            pack: 'synthetic-pack', prefix: '02',
+        }));
+
+        assert.match(result, /prefix 02 is ambiguous/i);
+        assert.doesNotMatch(result, /#1 \(/, 'ambiguous selectors must not fall back to one matching asset');
+        assert.equal(agent.schematicSiteMemory, undefined, 'candidate memory remains owned by the runtime session boundary');
+    });
+});
+
 test('remembered option selection rejects stale world snapshots without relocating or mutating', async (t) => {
     await withCatalogue(t, async ({ root }) => {
         const fixture = makeBot();
@@ -182,6 +244,12 @@ test('remembered option selection rejects stale world snapshots without relocati
 
         const result = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
         assert.match(result, /remembered site changed|unsafe|changed/i);
+        assert.equal(fixture.placements, 0);
+        assert.equal(fixture.world.get('0,64,0').name, 'stone');
+
+        const repeated = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
+        assert.match(repeated, /remembered site options are unavailable|find sites again/i,
+            'a stale selection cannot be replayed after failed fresh revalidation');
         assert.equal(fixture.placements, 0);
         assert.equal(fixture.world.get('0,64,0').name, 'stone');
     });

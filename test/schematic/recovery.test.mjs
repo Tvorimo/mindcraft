@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import { cancelSchematicExecution, describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 
 function executeClearingForTest(bot, schematic, options) {
@@ -47,10 +48,12 @@ function fixture(count = 2, initial = 'air') {
             name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
     const placed = [];
     const cleanupReasons = [];
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     const placeCell = async ({ cell }) => {
         placed.push(cell.index);
         world.set(key(cell.position), block(cell.name));
     };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     const cleanup = async ({ reason }) => { cleanupReasons.push(reason); };
     const common = { Vec3Class: Vec3, planOptions: { radius: 0, threshold: 9 }, placeCell, cleanup,
         now: () => 0, yieldControl: async () => {} };
@@ -65,6 +68,7 @@ test('eligible interruption cleans first and resumes the same source/site with r
         f.cleanupReasons.push(reason);
         cleanupComplete = true;
     };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async ({ bot, cell }) => {
         assert.equal(cleanupComplete, cell.index === 1);
         f.placed.push(cell.index);
@@ -90,6 +94,7 @@ test('eligible interruption cleans first and resumes the same source/site with r
 test('explicit cancellation and replacement invalidate pending recovery', async () => {
     for (const reason of ['explicit-stop', 'replacement']) {
         const f = fixture(1);
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         f.common.placeCell = async ({ bot, cell }) => {
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
@@ -121,6 +126,7 @@ test('death, disconnect and world/dimension transitions invalidate paused recove
     ];
     for (const [name, transition] of transitions) await t.test(name, async () => {
         const f = fixture(1);
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         f.common.placeCell = async ({ bot, cell }) => {
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
@@ -137,6 +143,7 @@ test('one active builder operation is enforced and replacement cannot revive its
     const f = fixture(1);
     let resolvePlace;
     const pending = new Promise((resolve) => { resolvePlace = resolve; });
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async () => pending;
     const running = executeClearingForTest(f.bot, f.schematic, f.common);
     await new Promise((resolve) => setImmediate(resolve));
@@ -149,6 +156,7 @@ test('one active builder operation is enforced and replacement cannot revive its
 test('unsafe obstructions and unknown blocks fail closed without digging or placing', async () => {
     const chest = fixture(1, 'chest');
     let writes = 0;
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     chest.common.placeCell = async () => { writes++; };
     await assert.rejects(executeClearingForTest(chest.bot, chest.schematic, chest.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
     assert.equal(writes, 0);
@@ -162,12 +170,14 @@ test('unsafe obstructions and unknown blocks fail closed without digging or plac
 test('actual placement and cleanup failures are propagated', async () => {
     const buildFailure = new Error('place failed');
     const failedBuild = fixture(1);
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     failedBuild.common.placeCell = async () => { throw buildFailure; };
     await assert.rejects(executeClearingForTest(failedBuild.bot, failedBuild.schematic, failedBuild.common),
         (error) => error === buildFailure);
 
     const cleanupFailure = new Error('cleanup failed');
     const failedCleanup = fixture(1);
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     failedCleanup.common.cleanup = async () => { throw cleanupFailure; };
     await assert.rejects(executeClearingForTest(failedCleanup.bot, failedCleanup.schematic, failedCleanup.common),
         (error) => error === cleanupFailure);
@@ -177,6 +187,7 @@ test('actual placement and cleanup failures are propagated', async () => {
 test('resume freshly validates retained site and context before more edits', async (t) => {
     for (const change of ['site', 'source', 'options']) await t.test(change, async () => {
         const f = fixture();
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         f.common.placeCell = async ({ bot, cell }) => {
             f.placed.push(cell.index);
             f.world.set(key(cell.position), block(cell.name));
@@ -202,6 +213,7 @@ test('cancellation and world changes during cleanup cannot return recoverable wo
         const started = new Promise((resolve) => { cleanupStarted = resolve; });
         const pending = new Promise((resolve) => { releaseCleanup = resolve; });
         let handle;
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         f.common.placeCell = async ({ bot, cell }) => {
             f.world.set(key(cell.position), block(cell.name));
             bot.interrupt_code = true;
@@ -231,6 +243,7 @@ test('a transient stop failure during cancellation is reported after cleanup', a
     const stopFailure = new Error('initial stop failed');
     let stopCalls = 0;
     f.common.stop = () => { if (++stopCalls === 1) throw stopFailure; };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async () => pending;
     const running = executeClearingForTest(f.bot, f.schematic, f.common);
     await new Promise((resolve) => setImmediate(resolve));
@@ -246,10 +259,12 @@ test('interrupted cleanup failure invalidates recovery and reports the actual er
     const f = fixture(1);
     const cleanupFailure = new Error('interrupted cleanup failed');
     let handle;
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async ({ bot, cell }) => {
         f.world.set(key(cell.position), block(cell.name));
         bot.interrupt_code = true;
     };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.cleanup = async ({ recovery }) => { handle = recovery; throw cleanupFailure; };
     await assert.rejects(executeClearingForTest(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true }),
         (error) => error instanceof AggregateError && error.errors.includes(cleanupFailure) &&
@@ -269,6 +284,7 @@ test('delicate interruption cleans before recovery and resumes only the same fix
         f.cleanupReasons.push(reason);
         cleanupComplete = true;
     };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async ({ bot, cell }) => {
         assert.equal(cleanupComplete, cell.index === 1);
         f.placed.push(cell.index);
@@ -299,10 +315,12 @@ test('delicate cleanup failure invalidates recovery without leaving an active op
     f.world.set('0,63,0', block('stone'));
     const cleanupFailure = new Error('delicate cleanup failed');
     let handle;
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async ({ bot, cell }) => {
         f.world.set(key(cell.position), block(cell.name));
         bot.interrupt_code = true;
     };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.cleanup = async ({ recovery }) => { handle = recovery; throw cleanupFailure; };
 
     await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
@@ -326,6 +344,7 @@ test('stop failures during pending cleanup remain reported', async () => {
     const started = new Promise((resolve) => { cleanupStarted = resolve; });
     const pending = new Promise((resolve) => { releaseCleanup = resolve; });
     f.common.stop = () => { if (++calls === 2) throw stopFailure; };
+    // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
     f.common.placeCell = async ({ bot, cell }) => {
         f.world.set(key(cell.position), block(cell.name));
         bot.interrupt_code = true;

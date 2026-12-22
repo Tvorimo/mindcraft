@@ -304,6 +304,7 @@ test('natural intent tables parse policy, search, orientation, coordinate, and a
 test('contradictions, duplicate assignments, malformed coordinates, and unsupported tails refuse terminally', () => {
     for (const malformed of [
         'Andy, build pack1/04_pagoda clear grass grade the slope',
+        'Andy, build pack1/04_pagoda clear grass and demolish and rebuild',
         'Andy, find 2 spots for pack1/04_pagoda options=3',
         'Andy, find pack1/04_pagoda maxTier=grading including demolition',
         'Andy, build pack1/04_pagoda facing east rotated south',
@@ -311,6 +312,7 @@ test('contradictions, duplicate assignments, malformed coordinates, and unsuppor
         'Andy, build pack1/04_pagoda at x=1 y=2 z=Infinity',
         'Andy, find 6 spots for pack1/04_pagoda',
         'Andy, find pack1/04_pagoda unsupported',
+        'Andy, find a spot for pack1/04_pagoda and remove anything dangerous',
         'Andy, build option 2 at 1 2 3',
         '!findSchematicSite pack1 04_pagoda options=2 options=3',
         '!buildSchematic option=0',

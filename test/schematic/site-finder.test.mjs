@@ -23,7 +23,7 @@ function makeBlock(name, position) {
     return { ...definition, position: new Vec3(position.x, position.y, position.z), properties: {}, getProperties: () => ({}) };
 }
 
-function fixture({ target = 'stone', originBlock = 'air', maxWorldReads = 250_000 } = {}) {
+function fixture({ target = 'stone', originBlock = 'air', maxWorldReads = 250_000, yieldControl = async () => {} } = {}) {
     const world = new Map();
     const reads = [];
     const sideEffects = [];
@@ -47,7 +47,7 @@ function fixture({ target = 'stone', originBlock = 'air', maxWorldReads = 250_00
     const schematic = { origin: { x: 0, y: 64, z: 0 }, size: { x: 1, y: 1, z: 1 },
         cells: [{ index: 0, position: { x: 0, y: 64, z: 0 }, name: target,
             stateId: definitions[target].stateId, properties: {} }] };
-    const scanContext = createSchematicScanContext(bot, { maxWorldReads, now: () => 0, yieldControl: async () => {} });
+    const scanContext = createSchematicScanContext(bot, { maxWorldReads, now: () => 0, yieldControl });
     return { bot, schematic, world, reads, sideEffects, scanContext };
 }
 
@@ -77,7 +77,7 @@ test('options=1 immediately returns the first complete site at the lightest tier
     assert.equal(f.reads.length, 1);
 });
 
-test('clearing maximum includes horizontal clearing and options collect spaced cross-tier alternatives', async () => {
+test('clearing maximum includes spaced horizontal clearing alternatives', async () => {
     const f = fixture({ originBlock: 'chest' });
     f.world.set('-2,64,0', makeBlock('poppy', { x: -2, y: 64, z: 0 }));
     f.world.set('2,64,0', makeBlock('poppy', { x: 2, y: 64, z: 0 }));
@@ -93,6 +93,42 @@ test('clearing maximum includes horizontal clearing and options collect spaced c
     assert.ok(Math.hypot(first.x - second.x, first.z - second.z) >= 2);
     assert.equal(new Set(result.candidates.map(({ origin }) => key(origin))).size, 2);
     assert.equal(result.candidates[0].stats.tier, 3);
+});
+
+test('multiple options fill across tiers while retaining distinct horizontally spaced sites', async (t) => {
+    for (const options of [2, 3, 4, 5]) {
+        await t.test(`options=${options}`, async () => {
+            const f = fixture();
+            for (const [x, z] of [[-2, 0], [0, -2], [0, 2], [2, 0]]) {
+                const position = { x, y: 64, z };
+                f.world.set(key(position), makeBlock('poppy', position));
+            }
+            const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
+                options, maxTier: 'clearing', radius: 2, strategy: 'all', minSpacing: 2,
+            }));
+
+            assert.equal(result.status, 'found');
+            assert.equal(result.candidates.length, options);
+            assert.deepEqual(result.candidates.map(({ stats }) => stats.tier), [1, ...Array(options - 1).fill(3)]);
+            assert.deepEqual(result.candidates.map(({ recommendedMode }) => recommendedMode),
+                ['delicate', ...Array(options - 1).fill('clearing')]);
+            assert.deepEqual(result.candidates[0].origin, f.schematic.origin);
+            for (const [index, candidate] of result.candidates.entries()) {
+                assert.equal(candidate.index, index + 1);
+                assert.equal(candidate.evaluation.complete, true);
+                assert.equal(candidate.evaluation.site.complete, true);
+                if (index > 0) {
+                    assert.equal(f.world.get(key(candidate.origin))?.name, 'poppy');
+                    assert.equal(candidate.evaluation.obstructions, 1);
+                }
+                for (const previous of result.candidates.slice(0, index)) {
+                    assert.ok(Math.hypot(candidate.origin.x - previous.origin.x, candidate.origin.z - previous.origin.z) >= 2);
+                }
+            }
+            assert.equal(result.truncation, null);
+            assert.deepEqual(f.sideEffects, []);
+        });
+    }
 });
 
 test('horizontal grading includes the requested origin before spaced disk candidates', async (t) => {
@@ -141,6 +177,47 @@ test('budget exhaustion returns only completed options with structured truncatio
     assert.equal(result.complete, false);
     assert.equal(result.truncation.code, 'SCHEMATIC_SITE_BUDGET');
     assert.equal(result.truncation.reason, 'read_budget');
+    assert.equal(f.reads.length, 1, 'tiers share one charged world-read budget');
+    assert.equal(result.stats.reads, 1, 'failed later tiers do not reset or hide charged reads');
+});
+
+test('large candidate evaluation yields at the 128-cell boundary without resetting its read allowance', async () => {
+    let yields = 0;
+    const f = fixture({ maxWorldReads: 130, yieldControl: () => { yields++; } });
+    f.schematic.size = { x: 130, y: 1, z: 1 };
+    f.schematic.cells = Array.from({ length: 130 }, (_, index) => ({ index,
+        position: { x: index, y: 64, z: 0 }, name: 'stone', stateId: definitions.stone.stateId, properties: {} }));
+
+    const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, { options: 1 }));
+
+    assert.equal(result.status, 'found');
+    assert.equal(result.candidates[0].recommendedMode, 'delicate');
+    assert.equal(f.reads.length, 130);
+    assert.equal(result.stats.reads, 130);
+    assert.equal(yields, 1, 'the scan yields immediately after the 128th scanned cell');
+});
+
+test('minimum spacing compares horizontal origins across clearing-search and vertically shifted raise tiers', async () => {
+    const f = fixture({ originBlock: 'dirt' });
+    f.bot.entity.position = new Vec3(10.5, 65, 10.5);
+    f.bot.inventory = { items: () => [{ name: 'stone', count: 64 }, { name: 'dirt', count: 64 }] };
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) {
+        if (x * x + z * z > 4 || x === -1 && z === 0 || x === 0 && z === 0) continue;
+        const position = { x, y: 64, z };
+        f.world.set(key(position), makeBlock('chest', position));
+    }
+    f.world.set('10,64,10', makeBlock('stone', { x: 10, y: 64, z: 10 }));
+    const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
+        options: 2, maxTier: 'raise', radius: 2, strategy: 'all', minSpacing: 2,
+    }));
+
+    assert.equal(result.status, 'fewer_than_requested');
+    assert.deepEqual(result.candidates.map(({ stats }) => stats.tier), [3]);
+    assert.deepEqual(result.candidates.map(({ recommendedMode }) => recommendedMode), ['clearing']);
+    assert.deepEqual(result.candidates[0].origin, { x: -1, y: 64, z: 0 });
+    assert.ok(Math.hypot(result.candidates[0].origin.x, result.candidates[0].origin.z) < 2,
+        'a tier-4 raise at the requested X/Z is not counted as another option merely because its Y differs');
+    assert.equal(result.truncation, null, 'the short count reflects spacing/scope exhaustion, not an incomplete scan');
 });
 
 test('cancellation refuses discovery instead of publishing a partial result', async () => {

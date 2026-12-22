@@ -351,6 +351,7 @@ test('write failures report deterministic memory-unavailable warnings', async (t
     const sink = warningSink();
     const failingFilesystem = {
         ...fs,
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
         rename: async () => { throw Object.assign(new Error('private OS detail'), { code: 'EIO' }); },
     };
     const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn, filesystem: failingFilesystem });
