@@ -44,6 +44,7 @@ function fixture({ target = 'stone', originBlock = 'air', maxWorldReads = 250_00
     bot.placeBlock = () => sideEffects.push('place');
     bot.equip = () => sideEffects.push('equip');
     world.set('0,64,0', makeBlock(originBlock, { x: 0, y: 64, z: 0 }));
+    world.set('0,63,0', makeBlock('dirt', { x: 0, y: 63, z: 0 }));
     const schematic = { origin: { x: 0, y: 64, z: 0 }, size: { x: 1, y: 1, z: 1 },
         cells: [{ index: 0, position: { x: 0, y: 64, z: 0 }, name: target,
             stateId: definitions[target].stateId, properties: {} }] };
@@ -74,7 +75,20 @@ test('options=1 immediately returns the first complete site at the lightest tier
     assert.equal(result.candidates[0].recommendedMode, 'delicate');
     assert.deepEqual(result.candidates[0].origin, { x: 0, y: 64, z: 0 });
     assert.deepEqual(f.sideEffects, [], 'finder must not edit, journal, equip, or acquire consent');
-    assert.equal(f.reads.length, 1);
+    assert.equal(f.reads.length, 4, 'delicate discovery includes its placement-support proof');
+});
+
+test('delicate discovery refuses unsupported placement and charges support proof to the finder budget', async () => {
+    const f = fixture({ maxWorldReads: 2 });
+    f.world.delete('0,63,0');
+
+    const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, { options: 1, maxTier: 'delicate' }));
+
+    assert.equal(result.status, 'no_safe_sites');
+    assert.equal(result.candidates.length, 0);
+    assert.equal(result.truncation?.reason, 'read_budget');
+    assert.equal(f.reads.length, 2);
+    assert.deepEqual(f.sideEffects, []);
 });
 
 test('clearing maximum includes spaced horizontal clearing alternatives', async () => {
@@ -144,6 +158,7 @@ test('horizontal grading includes the requested origin before spaced disk candid
                 }
             }
             f.world.set('10,64,10', makeBlock('stone', { x: 10, y: 64, z: 10 }));
+            f.world.delete('0,63,0');
             const originEvaluation = await evaluateSchematicSite(f.bot, f.schematic, commonOptions(f, { policy: 'grading' }));
             assert.equal(originEvaluation.site.grading.fills.length, 1);
             // Isolate tier 5: the lighter policies use readSnapshot, while grading uses readWorld.
@@ -166,7 +181,7 @@ test('horizontal grading includes the requested origin before spaced disk candid
 });
 
 test('budget exhaustion returns only completed options with structured truncation', async () => {
-    const f = fixture({ target: 'stone', originBlock: 'air', maxWorldReads: 1 });
+    const f = fixture({ target: 'stone', originBlock: 'air', maxWorldReads: 4 });
     const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
         options: 2, maxTier: 'clearing', radius: 2, strategy: 'all', minSpacing: 2,
     }));
@@ -177,24 +192,38 @@ test('budget exhaustion returns only completed options with structured truncatio
     assert.equal(result.complete, false);
     assert.equal(result.truncation.code, 'SCHEMATIC_SITE_BUDGET');
     assert.equal(result.truncation.reason, 'read_budget');
-    assert.equal(f.reads.length, 1, 'tiers share one charged world-read budget');
-    assert.equal(result.stats.reads, 1, 'failed later tiers do not reset or hide charged reads');
+    assert.equal(f.reads.length, 4, 'tiers share one charged world-read budget');
+    assert.equal(result.stats.reads, 4, 'failed later tiers do not reset or hide charged reads');
 });
 
 test('large candidate evaluation yields at the 128-cell boundary without resetting its read allowance', async () => {
     let yields = 0;
-    const f = fixture({ maxWorldReads: 130, yieldControl: () => { yields++; } });
+    const f = fixture({ maxWorldReads: 131, yieldControl: () => { yields++; } });
     f.schematic.size = { x: 130, y: 1, z: 1 };
     f.schematic.cells = Array.from({ length: 130 }, (_, index) => ({ index,
         position: { x: index, y: 64, z: 0 }, name: 'stone', stateId: definitions.stone.stateId, properties: {} }));
+    f.world.set('-1,64,0', makeBlock('dirt', { x: -1, y: 64, z: 0 }));
 
     const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, { options: 1 }));
 
     assert.equal(result.status, 'found');
     assert.equal(result.candidates[0].recommendedMode, 'delicate');
-    assert.equal(f.reads.length, 130);
-    assert.equal(result.stats.reads, 130);
+    assert.equal(f.reads.length, 131);
+    assert.equal(result.stats.reads, 131);
     assert.equal(yields, 1, 'the scan yields immediately after the 128th scanned cell');
+});
+
+test('grading read allowance is shared with earlier tiers and later candidate origins', async () => {
+    const f = fixture({ target: 'stone', originBlock: 'air', maxWorldReads: 10_000 });
+    const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
+        options: 2, maxTier: 'grading', radius: 2, strategy: 'all', minSpacing: 2, gradingMaxReads: 4,
+    }));
+
+    assert.equal(result.candidates.length, 1);
+    assert.equal(result.candidates[0].recommendedMode, 'delicate');
+    assert.equal(result.truncation?.reason, 'read_budget');
+    assert.equal(result.stats.reads, 4);
+    assert.equal(f.reads.length, 4, 'grading allowance must cap aggregate finder reads rather than reset per candidate');
 });
 
 test('minimum spacing compares horizontal origins across clearing-search and vertically shifted raise tiers', async () => {
@@ -234,7 +263,7 @@ test('destructive options carry a warning requiring explicit confirmation', asyn
     f.bot.entity.position = new Vec3(10.5, 65, 10.5);
     f.world.set('10,64,10', makeBlock('stone', { x: 10, y: 64, z: 10 }));
     const result = await findSchematicSites(f.bot, f.schematic, commonOptions(f, {
-        options: 1, maxTier: 'destructive', radius: 0, gradingMaxReads: 64,
+        options: 1, maxTier: 'destructive', radius: 0, gradingMaxReads: 4096,
     }));
 
     assert.equal(result.status, 'found');

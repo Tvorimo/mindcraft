@@ -54,6 +54,22 @@ test('named advanced assignments are accepted while duplicates and malformed tai
     }
 });
 
+test('direct preparation policies compose with horizontal search phrases and named modifiers', () => {
+    assert.deepEqual(parse('Andy, build pack1/04_pagoda grading nearby radius=3 strategy=all'), {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: '04_pagoda', mode: 'grading', search: true, radius: 3, strategy: 'all' },
+    });
+    assert.deepEqual(parse('!buildSchematic pack1 04_pagoda destructive search=true radius=2'), {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: '04_pagoda', mode: 'destructive', search: true, radius: 2 },
+    });
+    assert.deepEqual(parse('Andy, build pack1/04_pagoda clearing nearby'), {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: '04_pagoda', mode: 'clearing', search: true },
+    });
+    assert.equal(parse('Andy, build pack1/04_pagoda grading search=false nearby').kind, 'error');
+});
+
 test('grading budgets normalize identically through addressed chat, shorthand, and LLM command options', () => {
     const addressed = parse('Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64');
     const concise = parse('!buildSchematic pack1 04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64');

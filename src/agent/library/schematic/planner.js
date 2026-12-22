@@ -48,6 +48,7 @@ export function createSchematicScanContext(bot, {
     let reads = 0;
     let scannedCells = 0;
     let candidatesVisited = 0;
+    let readAllowance = maxWorldReads;
     let reuseSnapshots = false;
     const worldReads = new Map();
     const snapshots = new Map();
@@ -74,10 +75,17 @@ export function createSchematicScanContext(bot, {
         identity,
         startedAt: started,
         now,
-        maxWorldReads,
+        get maxWorldReads() { return readAllowance; },
         maxDurationMs,
         check,
         enableSnapshotReuse() { reuseSnapshots = true; },
+        constrainWorldReads(limit) {
+            if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_WORLD_READS) {
+                throw new RangeError('shared world-read allowance must be a positive integer within the runtime maximum');
+            }
+            readAllowance = Math.min(readAllowance, limit);
+            return readAllowance;
+        },
         async readBlock(Vec3Class, position, { readCeiling = maxWorldReads } = {}) {
             check();
             const key = positionKey(position);
@@ -85,7 +93,7 @@ export function createSchematicScanContext(bot, {
                 await countScannedCell();
                 return worldReads.get(key);
             }
-            if (reads >= Math.min(maxWorldReads, readCeiling)) {
+            if (reads >= Math.min(readAllowance, readCeiling)) {
                 throw planningError('SCHEMATIC_SITE_BUDGET', 'Schematic search exceeded its world-read budget; incomplete sites are not eligible');
             }
             reads++;
@@ -111,11 +119,72 @@ export function createSchematicScanContext(bot, {
         async readSnapshot(Vec3Class, position, options) {
             return (await this.readWorld(Vec3Class, position, options)).snapshot;
         },
-        get remainingReads() { return maxWorldReads - reads; },
+        get remainingReads() { return Math.max(0, readAllowance - reads); },
         async betweenCandidates() { await yieldBounded(); },
         visitCandidate() { candidatesVisited++; },
         get stats() { return Object.freeze({ reads, scannedCells, candidatesVisited, elapsedMs: now() - started }); },
     });
+}
+
+function translateSchematicToOrigin(schematic, origin) {
+    const dx = origin.x - schematic.origin.x;
+    const dy = origin.y - schematic.origin.y;
+    const dz = origin.z - schematic.origin.z;
+    return Object.freeze({ ...schematic, origin: Object.freeze({ x: origin.x, y: origin.y, z: origin.z }),
+        cells: Object.freeze(schematic.cells.map((cell) => Object.freeze({ ...cell,
+            position: Object.freeze({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz }) }))) });
+}
+
+/** Plan one preparation policy over deterministic horizontal origins under one request scan context. */
+export async function planSchematicSite(bot, schematic, {
+    policy, evaluate, search = false, radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
+    strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy, step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
+    bisectDepth = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
+    selection = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.selection, scanContext = null,
+    attemptIdentity = null, isInterrupted, now, yieldControl, maxWorldReads, maxDurationMs,
+} = {}) {
+    if (!schematic?.origin || !Array.isArray(schematic.cells) || typeof evaluate !== 'function') {
+        throw new TypeError('policy planning requires a schematic and candidate evaluator');
+    }
+    if (!['first_valid', 'exhaustive'].includes(selection)) throw new RangeError('search selection must be first_valid or exhaustive');
+    const context = scanContext ?? createSchematicScanContext(bot, {
+        attemptIdentity, isInterrupted, now, yieldControl, maxWorldReads, maxDurationMs,
+    });
+    if (typeof context.check !== 'function' || typeof context.betweenCandidates !== 'function' ||
+        typeof context.visitCandidate !== 'function') throw new TypeError('a shared schematic scan context is required');
+    context.enableSnapshotReuse?.();
+    const origins = [...generateCandidateOrigins({ origin: schematic.origin,
+        scopes: search ? ['origin', 'disk'] : ['origin'], radius, strategy, step, bisectDepth })];
+    let incumbent = null;
+    let candidatesVisited = 0;
+    let truncation = null;
+    for (const origin of origins) {
+        if (candidatesVisited) await context.betweenCandidates();
+        context.check();
+        context.visitCandidate();
+        candidatesVisited++;
+        try {
+            const candidate = await evaluate(translateSchematicToOrigin(schematic, origin), context);
+            if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) continue;
+            const score = candidate.obstructions ?? candidate.site.grading?.editCount ?? 0;
+            const planned = Object.freeze({ ...candidate, dx: 0, dz: 0,
+                search: Object.freeze({ ...candidate.search, reads: context.stats.reads, candidatesVisited,
+                    candidatesTotal: origins.length, strategy, step, bisectDepth, selection }) });
+            if (!incumbent || score < incumbent.score) incumbent = { candidate: planned, score };
+            if (selection === 'first_valid') return planned;
+        } catch (error) {
+            if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
+                truncation = Object.freeze({ code: error.code, reason: /time budget|timed out/i.test(error.message)
+                    ? 'deadline' : 'read_budget', message: error.message, reads: context.stats.reads });
+                break;
+            }
+            if (error?.code !== 'SCHEMATIC_SITE_UNSAFE' && error?.code !== 'SCHEMATIC_NO_SITE') throw error;
+        }
+    }
+    if (incumbent) return Object.freeze({ ...incumbent.candidate,
+        search: Object.freeze({ ...incumbent.candidate.search, truncation }) });
+    if (truncation) throw planningError('SCHEMATIC_SITE_BUDGET', truncation.message);
+    throw planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site was found in the requested search scope`);
 }
 
 /** Search bounded upward origins using the same context and one-origin raise evaluator. */

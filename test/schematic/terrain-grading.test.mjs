@@ -89,6 +89,51 @@ test('grading evaluation routes terrain reads through the shared context and rem
     assert.deepEqual(f.edits, []);
 });
 
+test('grading cut-tool availability is checked from inventory without equipping', async () => {
+    const f = fixture([65]);
+    const cut = { ...block('dirt'), position: { x: 0, y: 65, z: 0 }, harvestTools: { 42: true },
+        canHarvest: (itemType) => itemType === 42 };
+    f.world.set('0,65,0', cut);
+    for (const z of [-1, 0, 1]) f.world.set(`-1,64,${z}`, block('dirt'));
+    f.bot.inventory.items = () => [{ name: 'stone', type: 1, count: 64 }, { name: 'iron_pickaxe', type: 42, count: 1 }];
+    let equipCalls = 0;
+    f.bot.equip = () => { equipCalls++; };
+    f.bot.tool = { equipForBlock: () => { equipCalls++; } };
+
+    const plan = await planTerrainGradingSite(f.bot, f.schematic, {
+        Vec3Class: Vec3, attemptIdentity: captureSchematicAttemptIdentity(f.bot),
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128, now: () => 0,
+    });
+
+    assert.deepEqual(plan.site.grading.cuts.map(({ position }) => position.y).sort((a, b) => a - b), [64, 65]);
+    assert.equal(equipCalls, 0, 'read-only grading validation must not equip the available tool');
+    assert.deepEqual(f.edits, []);
+
+    f.bot.inventory.items = () => [{ name: 'stone', type: 1, count: 64 }];
+    await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, {
+        Vec3Class: Vec3, attemptIdentity: captureSchematicAttemptIdentity(f.bot),
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128, now: () => 0,
+    }), /Required digging tool is unavailable/);
+    assert.equal(equipCalls, 0, 'missing harvest tools are refused without attempting to equip');
+});
+
+test('grading read allowance remains cumulative across candidate evaluations sharing a scan context', async () => {
+    const f = fixture([63]);
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) {
+        for (let y = 60; y <= 63; y++) f.world.set(`${x},${y},${z}`, block('dirt'));
+    }
+    const scanContext = createSchematicScanContext(f.bot, { maxWorldReads: 100, now: () => 0, yieldControl: async () => {} });
+    const gradingOptions = { policy: 'grading', Vec3Class: Vec3, scanContext, now: () => 0, yieldControl: async () => {},
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 70, gradingMaxEdits: 128 };
+    await evaluateSchematicSite(f.bot, f.schematic, gradingOptions);
+    const shifted = { ...f.schematic, origin: { x: 1, y: 64, z: 0 },
+        cells: f.schematic.cells.map((cell) => ({ ...cell, position: { ...cell.position, x: cell.position.x + 1 } })) };
+
+    await assert.rejects(evaluateSchematicSite(f.bot, shifted, gradingOptions), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(scanContext.stats.reads, 70, 'later candidates cannot reset gradingMaxReads');
+    assert.equal(f.edits.length, 0);
+});
+
 test('grading fixes X/Z/elevation and orders cuts and stable fills deterministically', async () => {
     const f = fixture([65, 63, 61]);
     const result = await executeSchematic(f.bot, f.schematic, f.common);
@@ -284,7 +329,7 @@ test('missing stable fill supply or cut tools rejects before the first edit', as
         const f = fixture([65]);
         for (const z of [-1, 0, 1]) f.world.set(`-1,64,${z}`, block('dirt'));
         await assert.rejects(executeSchematic(f.bot, f.schematic,
-            { ...f.common, validateDigTool: () => false }), /digging tool/i);
+            { ...f.common, validateDigTool: () => false }), /dig tool|tool became unavailable/i);
         assert.deepEqual(f.edits, []);
     });
 });

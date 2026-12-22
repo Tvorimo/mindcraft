@@ -23,23 +23,28 @@ const string = (value) => { const data = Buffer.from(value); const size = Buffer
 const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+const intArray = (name, values) => tag(11, name, concat(int(values.length), ...values.map(int)));
 
 function syntheticSchematic({ width = 1, height = 1, depth = 1, airMargins = false, shoppingSummary = null,
-    targetName = 'stone' } = {}) {
+    targetName = 'stone', offset = null, anchor = null } = {}) {
     const palette = compound('Palette', airMargins
         ? [tag(3, 'minecraft:air', int(0)), tag(3, `minecraft:${targetName}`, int(1))]
         : [tag(3, `minecraft:${targetName}`, int(0))]);
     const blockData = new Array(width * height * depth).fill(0);
     if (airMargins) blockData[Math.floor(blockData.length / 2)] = 1;
-    const metadata = shoppingSummary === null ? [] : [compound('Metadata', [compound('MindcraftShoppingList', [
+    const metadataEntries = [];
+    if (shoppingSummary !== null) metadataEntries.push(compound('MindcraftShoppingList', [
         tag(3, 'SchemaVersion', int(1)), tag(8, 'TargetVersion', string('1.21.6')),
         tag(3, 'DataVersion', int(1234)), tag(9, 'Entries', concat(byte(10), int(shoppingSummary.length),
             ...shoppingSummary.map(({ state, count }) => concat(
                 tag(8, 'State', string(state)), tag(3, 'Count', int(count)), byte(0))))),
-    ])])];
+    ]));
+    if (anchor) metadataEntries.push(intArray('MindcraftAnchor', anchor));
+    const metadata = metadataEntries.length ? [compound('Metadata', metadataEntries)] : [];
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
         tag(2, 'Width', short(width)), tag(2, 'Height', short(height)), tag(2, 'Length', short(depth)),
-        tag(3, 'PaletteMax', int(airMargins ? 2 : 1)), palette, byteArray('BlockData', blockData), ...metadata]);
+        tag(3, 'PaletteMax', int(airMargins ? 2 : 1)), palette, byteArray('BlockData', blockData),
+        ...(offset ? [intArray('Offset', offset)] : []), ...metadata]);
 }
 
 class TestVec3 extends Vec3 {
@@ -174,6 +179,66 @@ test('registered site discovery is read-only and its remembered option is freshl
             schemaVersion: 1, pack: 'synthetic-pack', name: 'test-hall', release: '1.21.6', format: 'sponge',
             origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
         });
+    });
+});
+
+test('remembered builds preserve discovered grid minima across anchors, offsets, and rotation', async (t) => {
+    await withCatalogue(t, async ({ root, filePath }) => {
+        const cases = [
+            { label: 'authored anchor', orientation: 'north', anchor: [1, 0, 1] },
+            { label: 'authored offset', orientation: 'north', offset: [2, 0, -1] },
+            { label: 'rotated anchored offset', orientation: 'east', anchor: [1, 0, 1], offset: [2, 0, -1] },
+        ];
+        for (const scenario of cases) {
+            await t.test(scenario.label, async () => {
+                await fs.writeFile(filePath, syntheticSchematic({ width: 3, height: 1, depth: 3,
+                    anchor: scenario.anchor ?? null, offset: scenario.offset ?? null }));
+                const fixture = makeBot();
+                fixture.bot.entity.position = new TestVec3(12.5, 64, 12.5);
+                const solid = (x, y, z) => ({ name: 'stone', stateId: 1, position: new TestVec3(x, y, z),
+                    diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+                for (let x = -20; x <= 30; x++) for (let z = -20; z <= 30; z++) {
+                    fixture.world.set(`${x},63,${z}`, solid(x, 63, z));
+                }
+                const agent = fakeAgent(fixture.bot, root);
+                const discovered = await executeCommand(agent, buildCommand('!findSchematicSite', {
+                    pack: 'synthetic-pack', name: 'test-hall', orientation: scenario.orientation,
+                    x: 12, y: 64, z: 12,
+                }));
+                const match = /#1 \((-?\d+), (-?\d+), (-?\d+)\) \[delicate\]/.exec(discovered);
+                assert.ok(match, discovered);
+                const gridMinimum = { x: Number(match[1]), y: Number(match[2]), z: Number(match[3]) };
+
+                const built = await executeCommand(agent, buildCommand('!buildSchematic', { option: 1 }));
+
+                assert.match(built, /completed \(9 confirmed cells\)/);
+                assert.equal(fixture.placements, 9);
+                assert.equal(fixture.world.get(`${gridMinimum.x},${gridMinimum.y},${gridMinimum.z}`)?.name, 'stone',
+                    'the remembered option must build at the discovered transformed grid minimum');
+            });
+        }
+    }, syntheticSchematic({ width: 3, height: 1, depth: 3 }));
+});
+
+test('registered direct builds route policy search through the shared planner', async (t) => {
+    await withCatalogue(t, async ({ root }) => {
+        const fixture = makeBot();
+        fixture.world.set('0,64,0', { name: 'dirt', stateId: 3, position: new TestVec3(0, 64, 0),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        fixture.world.set('-1,63,0', { name: 'stone', stateId: 1, position: new TestVec3(-1, 63, 0),
+            diggable: true, hardness: 1, boundingBox: 'block', getProperties: () => ({}) });
+        const agent = fakeAgent(fixture.bot, root);
+        const command = buildCommand('!buildSchematic', { pack: 'synthetic-pack', name: 'test-hall',
+            mode: 'delicate', search: true, radius: 1, strategy: 'all' });
+
+        assert.equal(command.error, undefined);
+        assert.ok(Object.hasOwn(getCommand('!buildSchematic').params, 'search'));
+        const result = await executeCommand(agent, command);
+
+        assert.match(result, /completed \(1 confirmed cells\)/);
+        assert.equal(fixture.world.get('-1,64,0')?.name, 'stone');
+        assert.equal(fixture.world.get('0,64,0')?.name, 'dirt', 'direct search must not replace the rejected origin');
+        assert.equal(fixture.placements, 1);
     });
 });
 
@@ -498,7 +563,7 @@ test('registered schematic command metadata exposes the documented named options
     assert.deepEqual(build.params.map(({ name }) => name), [
         'pack', 'name', 'format', 'clearSite', 'mode', 'orientation', 'x', 'y', 'z',
         'continuationPolicy', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth',
-        'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits', 'prefix', 'option',
+        'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits', 'prefix', 'option', 'search',
     ]);
     assert.deepEqual(finder.params.map(({ name }) => name), [
         'pack', 'name', 'prefix', 'format', 'orientation', 'x', 'y', 'z', 'options', 'maxTier', 'search',

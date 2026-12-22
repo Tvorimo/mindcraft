@@ -98,6 +98,10 @@ function normalizeCandidate(candidate, index) {
     const publicCandidate = Object.freeze({ index, origin, recommendedMode: candidate.recommendedMode,
         summary, stats: cloneData(candidate.stats) });
     const evaluation = candidate.evaluation;
+    const evaluatedOrigin = candidate.snapshot?.plan?.origin ?? evaluation?.site?.plan?.origin;
+    if (evaluatedOrigin && AXES.some((axis) => evaluatedOrigin[axis] !== origin[axis])) {
+        throw new TypeError('remembered candidate origin must preserve the evaluated grid minimum');
+    }
     const snapshot = candidate.snapshot ?? (evaluation?.site ? {
         ...(evaluation.site.plan !== undefined ? { plan: evaluation.site.plan } : {}),
         ...(evaluation.site.snapshots !== undefined ? { snapshots: evaluation.site.snapshots } : {}),

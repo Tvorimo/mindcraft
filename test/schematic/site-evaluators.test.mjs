@@ -65,6 +65,53 @@ test('policy evaluation reuses context snapshots without duplicating world reads
     assert.deepEqual(f.edits, []);
 });
 
+test('delicate discovery requires solid placement support and charges proof reads to the shared context', async () => {
+    const f = fixture();
+    f.world.set('0,64,0', makeBlock('air', { x: 0, y: 64, z: 0 }));
+    f.world.set('-1,64,0', makeBlock('stone', { x: -1, y: 64, z: 0 }));
+    const scanContext = context(f, 2);
+
+    const result = await evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'delicate', Vec3Class: Vec3, scanContext,
+    });
+
+    assert.equal(result.complete, true);
+    assert.equal(scanContext.stats.reads, 2);
+    assert.deepEqual(f.reads, ['0,64,0', '-1,64,0']);
+    assert.deepEqual(f.edits, []);
+
+    const unsupported = fixture();
+    unsupported.world.set('0,64,0', makeBlock('air', { x: 0, y: 64, z: 0 }));
+    await assert.rejects(evaluateSchematicSite(unsupported.bot, unsupported.schematic, {
+        policy: 'delicate', Vec3Class: Vec3, scanContext: context(unsupported, 8),
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(unsupported.edits, []);
+});
+
+test('grading evaluator checks cut-tool availability from inventory without equipping', async () => {
+    const f = fixture();
+    for (let z = -1; z <= 1; z++) for (let x = -1; x <= 1; x++) {
+        for (let y = 60; y <= (x === 0 && z === 0 ? 65 : 63); y++) {
+            const position = { x, y, z };
+            f.world.set(pointKey(position), { ...makeBlock('dirt', position), tags: ['minecraft:natural_terrain'] });
+        }
+    }
+    const canHarvest = (itemType) => itemType === 42;
+    for (const y of [64, 65]) f.world.set(`0,${y},0`, { ...makeBlock('dirt', { x: 0, y, z: 0 }),
+        tags: ['minecraft:natural_terrain'], canHarvest, harvestTools: { 42: true } });
+    f.bot.inventory = { items: () => [{ name: 'stone', type: 1, count: 64 }, { name: 'iron_pickaxe', type: 42, count: 1 }] };
+    let equipCalls = 0;
+    f.bot.equip = () => { equipCalls++; };
+    f.bot.tool = { equipForBlock: () => { equipCalls++; } };
+
+    const result = await evaluateSchematicSite(f.bot, f.schematic, { policy: 'grading', Vec3Class: Vec3,
+        scanContext: context(f, 256), gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 256 });
+
+    assert.equal(result.site.grading.cuts.length, 2);
+    assert.equal(equipCalls, 0);
+    assert.deepEqual(f.edits, []);
+});
+
 test('destructive preflight reads the complete footprint and boundary without mutation or consent', async () => {
     const f = fixture();
     const scanContext = context(f, 3);

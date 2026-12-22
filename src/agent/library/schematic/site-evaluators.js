@@ -1,6 +1,7 @@
 import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite } from './planner.js';
 import { planDelicateSchematicSite, schematicAirNames, snapshotSchematicPlan,
-    isSafeDestructiveSiteCell, isUnsafeSchematicPreparationHazard } from './site-validation.js';
+    isSafeDestructiveSiteCell, isUnsafeSchematicPreparationHazard,
+    validateDelicatePlacementSupport } from './site-validation.js';
 import { planTerrainGradingSite } from './terrain-grading.js';
 
 const EVALUATORS = Object.freeze(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
@@ -75,11 +76,21 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         throw new TypeError('a valid shared schematic scan context is required');
     }
     scanContext.enableSnapshotReuse();
+    if (policy === 'grading') scanContext.constrainWorldReads?.(options.gradingMaxReads ?? 4096);
     const evaluation = { ...options, attemptIdentity: scanContext.identity, scanContext, policy };
     let result;
     switch (policy) {
     case 'delicate':
         result = await planDelicateSchematicSite(bot, schematic, evaluation);
+        await validateDelicatePlacementSupport(bot, result, result.site.snapshots, {
+            Vec3Class: options.Vec3Class,
+            isInterrupted: options.isInterrupted,
+            ...(options.now ? { now: options.now } : {}),
+            ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
+            maxWorldReads: scanContext.maxWorldReads ?? 250_000,
+            maxDurationMs: scanContext.maxDurationMs ?? 2_000,
+            scanContext,
+        });
         break;
     case 'clearing':
         result = await planClearingSchematicSite(bot, schematic, evaluation);

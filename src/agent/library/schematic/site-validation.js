@@ -514,6 +514,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     const outside = new Map();
     const key = (position) => `${position.x},${position.y},${position.z}`;
     const check = () => {
+        scanContext?.check?.();
         assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
         if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation timed out');
     };

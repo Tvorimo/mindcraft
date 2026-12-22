@@ -8,6 +8,7 @@ import { verifiedSchematicDimensionBounds } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit,
     revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
+import { planSchematicSite } from './planner.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
 import { addCompletedSchematicWork, consumeSchematicRecovery, createSchematicRecovery,
     describeSchematicRecovery, getSchematicRecoveryRecord, invalidateBotSchematicRecoveries,
@@ -113,6 +114,7 @@ async function executeSchematicMode(bot, schematic, {
     isTemporaryInterruption = () => false,
     continuationCandidate = null,
     selectionSnapshot = null,
+    selectedGridOrigin = null,
     validateContinuationSupport = null,
     onSiteSelected = null,
     now,
@@ -202,9 +204,17 @@ async function executeSchematicMode(bot, schematic, {
             record = getSchematicRecoveryRecord(handle);
         } else {
             identity = captureSchematicAttemptIdentity(bot);
-            candidate = await evaluateSchematicSite(bot, schematic, { ...planOptions, policy: mode, Vec3Class, attemptIdentity: identity,
+            const evaluationOptions = { ...planOptions, policy: mode, Vec3Class, attemptIdentity: identity,
                 isInterrupted, ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
-                ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) });
+                ...(maxWorldReads ? { maxWorldReads } : {}), ...(maxDurationMs ? { maxDurationMs } : {}) };
+            candidate = planOptions.search === true
+                ? await planSchematicSite(bot, schematic, { ...evaluationOptions,
+                    evaluate: (siteSchematic, scanContext) => evaluateSchematicSite(bot, siteSchematic, {
+                        ...evaluationOptions, scanContext, attemptIdentity: scanContext.identity, radius: 0,
+                        selection: 'first_valid', search: false,
+                    }),
+                })
+                : await evaluateSchematicSite(bot, schematic, evaluationOptions);
             if (!candidate?.complete || candidate.site?.attemptIdentity !== identity || candidate.site?.complete !== true ||
                 ((mode === 'delicate' || mode === 'raise' || mode === 'destructive' || mode === 'grading') && (candidate.dx !== 0 || candidate.dz !== 0)) ||
                 (mode === 'raise' && (!Number.isSafeInteger(candidate.dy) || candidate.dy < 0 || candidate.dy > 32))) {
@@ -218,6 +228,8 @@ async function executeSchematicMode(bot, schematic, {
                         sameSnapshot(snapshot, actual[index]) && snapshot.position?.x === actual[index].position?.x &&
                         snapshot.position?.y === actual[index].position?.y && snapshot.position?.z === actual[index].position?.z);
                 if (!expectedPlan || !Array.isArray(expectedSnapshots) ||
+                    (selectedGridOrigin && (candidate.site.plan.origin.x !== selectedGridOrigin.x ||
+                        candidate.site.plan.origin.y !== selectedGridOrigin.y || candidate.site.plan.origin.z !== selectedGridOrigin.z)) ||
                     expectedPlan.origin.x !== candidate.site.plan.origin.x ||
                     expectedPlan.origin.y !== candidate.site.plan.origin.y ||
                     expectedPlan.origin.z !== candidate.site.plan.origin.z ||

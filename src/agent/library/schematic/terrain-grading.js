@@ -92,11 +92,23 @@ function asCell(snapshot, position, index) {
         stateId: snapshot.stateId, properties: snapshot.properties });
 }
 
+function hasReadOnlyDigTool(bot, block) {
+    if (bot.game?.gameMode === 'creative') return true;
+    if (!block?.diggable || typeof bot.inventory?.items !== 'function') return false;
+    let items;
+    try { items = bot.inventory.items(); } catch { return false; }
+    if (!Array.isArray(items)) return false;
+    if (typeof block.canHarvest === 'function') return items.some((item) => item && block.canHarvest(item.type));
+    const harvestTools = block.harvestTools;
+    if (!harvestTools || typeof harvestTools !== 'object') return true;
+    return items.some((item) => item && Object.hasOwn(harvestTools, item.type) && harvestTools[item.type]);
+}
+
 /** Build one immutable, fixed-origin grading plan from a single bounded read set. */
 export async function planTerrainGradingSite(bot, schematic, {
     Vec3Class, attemptIdentity, isInterrupted = () => Boolean(bot?.interrupt_code), now,
     yieldControl, maxDurationMs = schematicSiteLimits.maxDurationMs, gradingMaxCut = 2,
-    gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, validateDigTool, scanContext = null,
+    gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, scanContext = null,
 } = {}) {
     const plan = snapshotSchematicPlan(schematic);
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for grading inspection');
@@ -135,7 +147,8 @@ export async function planTerrainGradingSite(bot, schematic, {
         footingPosition.z >= origin.z - 1 && footingPosition.z <= origin.z + plan.size.z &&
         footingPosition.y >= lowestY && footingPosition.y <= highestY;
     const requiredCount = width * depth * height + (footingInsideEnvelope ? 0 : 1);
-    if (!Number.isSafeInteger(requiredCount) || requiredCount > gradingMaxReads || requiredCount > schematicSiteLimits.maxWorldReads) {
+    if (!Number.isSafeInteger(requiredCount) || (!scanContext && requiredCount > gradingMaxReads) ||
+        requiredCount > schematicSiteLimits.maxWorldReads) {
         throw gradingError('SCHEMATIC_SITE_BUDGET',
             `Terrain-grading inspection requires ${requiredCount} unique reads; gradingMaxReads is ${gradingMaxReads}`);
     }
@@ -170,7 +183,7 @@ export async function planTerrainGradingSite(bot, schematic, {
     };
     for (const [key, position] of required) {
         check();
-        if (reads >= gradingMaxReads) throw gradingError('SCHEMATIC_SITE_BUDGET',
+        if (!scanContext && reads >= gradingMaxReads) throw gradingError('SCHEMATIC_SITE_BUDGET',
             `Terrain-grading inspection exceeded gradingMaxReads (${gradingMaxReads})`);
         let block;
         let snapshot;
@@ -195,7 +208,7 @@ export async function planTerrainGradingSite(bot, schematic, {
         const key = pointKey(position);
         if (snapshots.has(key)) return snapshots.get(key);
         check();
-        if (reads >= gradingMaxReads || reads >= schematicSiteLimits.maxWorldReads) {
+        if ((!scanContext && reads >= gradingMaxReads) || reads >= schematicSiteLimits.maxWorldReads) {
             throw gradingError('SCHEMATIC_SITE_BUDGET',
                 `Terrain-grading gravity dependency exceeds gradingMaxReads (${gradingMaxReads})`);
         }
@@ -293,8 +306,9 @@ export async function planTerrainGradingSite(bot, schematic, {
                 if (!isSafeGradingSiteCell(snapshot, { bot, position, naturalContext: true, continuousSupport: true })) {
                     throw gradingError('SCHEMATIC_SITE_UNSAFE', `Cut target is not verified natural terrain at ${x},${y},${z}`);
                 }
-                if (typeof validateDigTool !== 'function' || await validateDigTool({ bot, cell: { position }, position,
-                    block: blocks.get(pointKey(position)) }) !== true) {
+                const block = blocks.get(pointKey(position));
+                const toolAvailable = hasReadOnlyDigTool(bot, block);
+                if (toolAvailable !== true) {
                     throw gradingError('SCHEMATIC_SITE_UNSAFE', `Required digging tool is unavailable for grading at ${x},${y},${z}`);
                 }
                 check();

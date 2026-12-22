@@ -84,6 +84,7 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         throw new TypeError('site discovery requires a shared schematic scan context');
     }
     scanContext.enableSnapshotReuse?.();
+    if (maximumTier >= 5) scanContext.constrainWorldReads?.(resolved.gradingMaxReads);
 
     const candidates = [];
     const acceptedOrigins = new Set();

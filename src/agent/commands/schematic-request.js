@@ -7,7 +7,7 @@ const DIRECTIONS = new Set(['north', 'east', 'south', 'west']);
 const SEARCH_OPTIONS = new Set(['radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']);
 const GRADING_OPTIONS = new Set(['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits']);
 const INTEGER_OPTIONS = new Set(['radius', 'threshold', 'step', 'bisectDepth', 'options', ...GRADING_OPTIONS]);
-const ASSIGNMENT_KEYS = new Set([...SEARCH_OPTIONS, ...GRADING_OPTIONS, 'x', 'y', 'z', 'option', 'options', 'maxTier', 'orientation', 'mode']);
+const ASSIGNMENT_KEYS = new Set([...SEARCH_OPTIONS, ...GRADING_OPTIONS, 'x', 'y', 'z', 'option', 'options', 'maxTier', 'orientation', 'mode', 'search']);
 const POLICIES = new Set(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
 
 const phraseTable = (entries) => entries.map(([phrase, value]) => ({
@@ -123,6 +123,9 @@ function parseAssignment(token, params, seen) {
     } else if (key === 'orientation') {
         if (!DIRECTIONS.has(rawValue)) return error('orientation must be north, east, south, or west.');
         params[key] = rawValue;
+    } else if (key === 'search') {
+        if (!['true', 'false'].includes(rawValue)) return error('search must be true or false.');
+        params[key] = rawValue === 'true';
     } else if (key === 'option') {
         if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(Number(rawValue)) || Number(rawValue) < 1) {
             return error('option must be a positive whole number.');
@@ -161,7 +164,7 @@ function setUnique(params, seen, key, value, description) {
 
 function parseModifiers(tokens, params, { natural, finder, anchored }) {
     const consumed = tokens.map(() => false);
-    const assignableKeys = new Set(['options', 'maxTier', 'mode', 'orientation', 'x', 'y', 'z', 'option',
+    const assignableKeys = new Set(['options', 'maxTier', 'mode', 'orientation', 'x', 'y', 'z', 'option', 'search',
         ...SEARCH_OPTIONS, ...GRADING_OPTIONS]);
     const seen = new Set(Object.keys(params).filter((key) => assignableKeys.has(key)));
     let policyIntent;
@@ -226,10 +229,6 @@ function parseModifiers(tokens, params, { natural, finder, anchored }) {
         }
         const search = matchPhrase(tokens, index, SEARCH_PHRASES);
         if (search) {
-            if (search.entry.value === 'nearby' && !finder) {
-                consume(index, search.length);
-                continue;
-            }
             searchIntent = true;
             consume(index, search.length);
             continue;
@@ -248,7 +247,7 @@ function parseModifiers(tokens, params, { natural, finder, anchored }) {
         if (failure) return failure;
     }
     if (searchIntent) {
-        if (!finder) return error('search phrases are only supported for site discovery.');
+        if (params.search === false) return error('search was disabled but a search phrase was also supplied.');
         params.search = true;
     }
 
@@ -264,9 +263,6 @@ function parseModifiers(tokens, params, { natural, finder, anchored }) {
 
     const coordinateCount = ['x', 'y', 'z'].filter((key) => seen.has(key)).length;
     if (coordinateCount !== 0 && coordinateCount !== 3) return error('coordinates x, y, and z must be supplied together.');
-    if ([...seen].some((key) => SEARCH_OPTIONS.has(key)) && params.mode !== 'clearing' && !finder) {
-        return error('search assignments require the clearing mode option.');
-    }
     if ([...seen].some((key) => GRADING_OPTIONS.has(key)) && params.mode !== 'grading') {
         return error('grading budget assignments require the grading mode option.');
     }

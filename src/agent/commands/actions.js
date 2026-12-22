@@ -128,6 +128,19 @@ function validatedToSchematic(validated, registry, origin, operations = []) {
     }, { operations, origin, registry });
 }
 
+function preserveSchematicGridOrigin(schematic, gridOrigin) {
+    if (!gridOrigin) return schematic;
+    if (!['x', 'y', 'z'].every((axis) => Number.isSafeInteger(gridOrigin[axis]))) {
+        throw new TypeError('remembered grid origin must contain integer coordinates');
+    }
+    const delta = { x: gridOrigin.x - schematic.origin.x, y: gridOrigin.y - schematic.origin.y,
+        z: gridOrigin.z - schematic.origin.z };
+    return Object.freeze({ ...schematic, origin: Object.freeze({ ...gridOrigin }),
+        cells: Object.freeze(schematic.cells.map((cell) => Object.freeze({ ...cell,
+            position: Object.freeze({ x: cell.position.x + delta.x, y: cell.position.y + delta.y,
+                z: cell.position.z + delta.z }) }))) });
+}
+
 async function readSchematicFile(filePath) {
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     const file = await fs.open(filePath, fsConstants.O_RDONLY | noFollow);
@@ -273,6 +286,7 @@ function resolveTargetOrigin(bot, coordinates) {
 
 async function prepareSchematicBuild(agent, pack, name, format, clearSite = false, {
     placementOptions = {}, orientation: requestedOrientation, coordinates = [undefined, undefined, undefined], remember = false,
+    gridOrigin = null,
     prefix,
 } = {}) {
     const bot = agent.bot;
@@ -302,7 +316,7 @@ async function prepareSchematicBuild(agent, pack, name, format, clearSite = fals
     const { catalog, entry, registry, validated, sourceFingerprint } = await loadValidatedSchematic(agent, pack, name, format, version, prefix);
     pack = entry.pack;
     name = entry.name;
-    const schematic = validatedToSchematic(validated, registry, origin, operations);
+    const schematic = preserveSchematicGridOrigin(validatedToSchematic(validated, registry, origin, operations), gridOrigin);
     const options = Object.freeze({ pack, name, version, release: entry.version, format: entry.format,
         origin, orientation, mode: resolvedPlacement.mode });
     const build = {
@@ -1064,14 +1078,16 @@ export const actionsList = [
             'gradingMaxEdits': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Grading maximum cut/fill edits.', optional: true },
             'prefix': { type: 'string', description: 'Numeric filename prefix inside the exact pack; used only for a direct build or to confirm the remembered selector.', optional: true },
             'option': { type: 'int', domain: [1, 5, '[]'], description: 'Build one currently remembered site option, without relocation or escalation.', optional: true },
+            'search': { type: 'boolean', description: 'Search horizontal candidate origins using the selected preparation policy.', optional: true, default: false },
         },
         perform: runAsAction(async (agent, pack, name, format, clearSite = false, mode, orientation, x, y, z,
             continuationPolicy, radius, threshold, strategy, step, selection, bisectDepth,
-            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, prefix, option) => {
+            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, prefix, option, search = false) => {
             let build;
             let selectionSnapshot = null;
             try {
                 if (option !== undefined) {
+                    if (search) throw new Error('A remembered site selection cannot enable another search; find sites again.');
                     const resolvedSelection = await consumeSchematicSiteOption(agent, option, {
                         pack, name, prefix, format, mode, orientation, x, y, z,
                     });
@@ -1079,7 +1095,8 @@ export const actionsList = [
                     if (loaded.sourceFingerprint !== guard.sourceIdentity) {
                         throw new Error('Remembered schematic source changed; find sites again.');
                     }
-                    selectionSnapshot = { ...guard.snapshots, sourceIdentity: guard.sourceIdentity };
+                    selectionSnapshot = { ...guard.snapshots, sourceIdentity: guard.sourceIdentity,
+                        gridOrigin: candidate.origin };
                     pack = loaded.entry.pack;
                     name = loaded.entry.name;
                     format = loaded.entry.format;
@@ -1106,6 +1123,7 @@ export const actionsList = [
                 resolveSchematicPlacementOptions(placementOptions);
                 build = await prepareSchematicBuild(agent, pack, name, format, clearSite, {
                     placementOptions, orientation, coordinates, remember: true, prefix,
+                    gridOrigin: selectionSnapshot?.gridOrigin,
                 });
                 if (selectionSnapshot && build.sourceFingerprint !== selectionSnapshot.sourceIdentity) {
                     throw new Error('Remembered schematic source changed; find sites again.');
@@ -1120,9 +1138,13 @@ export const actionsList = [
                     sourceIdentity: build.sourceIdentity,
                     options: build.options,
                     placementOptions: build.resolvedPlacement,
+                    ...(selectionSnapshot ? { selectionSnapshot } : {}),
+                    selectedGridOrigin: selectionSnapshot?.gridOrigin,
+                    planOptions: { search: search === true, radius: build.resolvedPlacement.radius,
+                        strategy: build.resolvedPlacement.strategy, step: build.resolvedPlacement.step,
+                        selection: build.resolvedPlacement.selection, bisectDepth: build.resolvedPlacement.bisectDepth },
                     destructiveIntent: !selectionSnapshot && build.resolvedPlacement.mode === 'destructive' &&
                         build.resolvedPlacement.modeSource !== 'default',
-                    selectionSnapshot,
                     recovery: build.recovery,
                     clearSite: build.clearSite,
                     onSiteSelected: async ({ origin, mode: selectedMode }) => {
