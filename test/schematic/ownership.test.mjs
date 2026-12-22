@@ -11,6 +11,7 @@ const schematicTestDirectory = path.join(repositoryRoot, 'test', 'schematic');
 const schematicTestFiles = readdirSync(schematicTestDirectory)
     .filter((file) => file.endsWith('.test.mjs'));
 const schematicTestGlob = /test\/schematic\/\*\.test\.mjs/;
+const compilerIntegrationTest = 'test/schematic/compiler-shopping-list.test.mjs';
 
 const ownershipRules = [
     ['compiler tooling', /(?:^|\/)(?:compilers?|schematic[-_]?compiler|compile[-_]?(?:schematic|blueprint))(?=$|[\/._-])/i],
@@ -19,6 +20,13 @@ const ownershipRules = [
     ['blueprint manifests or overrides', /(?:^|\/)(?:pack\.manifest|palette_overrides)\.json$/i],
     ['compiled schematic or binary payload', /\.(?:schem|schematic|litematic|nbt|mca|bin)$/i],
 ];
+
+function ownershipMatches(file) {
+    return ownershipRules
+        .filter(([owner, pattern]) => pattern.test(file) &&
+            !(owner === 'compiler tooling' && file === compilerIntegrationTest))
+        .map(([owner]) => owner);
+}
 
 function trackedRepositoryPaths() {
     const output = execFileSync('git', ['ls-files', '-z'], { cwd: repositoryRoot });
@@ -40,9 +48,29 @@ test('aggregate npm runners include the complete schematic test glob', () => {
         'test:all must retain the existing live-agent acceptance step');
 });
 
+test('compiler integration exception does not exempt compiler tooling or other ownership rules', () => {
+    assert.deepEqual(ownershipMatches(compilerIntegrationTest), []);
+    for (const file of [
+        'compiler.py',
+        'scripts/compiler-shopping-list.mjs',
+        'test/schematic/compiler-shopping-list.py',
+        'test/schematic/compiler-shopping-list-extra.test.mjs',
+        'test/schematic/compiler/tool.test.mjs',
+        'test/schematic/Compiler-shopping-list.test.mjs',
+        'scripts/schematic-compiler.mjs',
+        'scripts/compile-blueprint.mjs',
+    ]) {
+        assert.ok(ownershipMatches(file).includes('compiler tooling'), `${file} must remain compiler-owned`);
+    }
+    assert.deepEqual(ownershipMatches('test/schematic/compiler-shopping-list.schem'),
+        ['compiler tooling', 'compiled schematic or binary payload']);
+    assert.deepEqual(ownershipMatches('test/schematic/blueprints/example.test.mjs'),
+        ['blueprint or source-pack content']);
+});
+
 test('tracked repository paths exclude compiler, history, blueprint, and binary ownership', () => {
     const violations = trackedRepositoryPaths().flatMap((file) => {
-        const matches = ownershipRules.filter(([, pattern]) => pattern.test(file)).map(([owner]) => owner);
+        const matches = ownershipMatches(file);
         return matches.length === 0 ? [] : [{ file, owners: matches }];
     });
 
