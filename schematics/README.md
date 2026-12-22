@@ -6,7 +6,27 @@ This guide covers runtime architecture, integration, and developer checks. The [
 
 Schematic requests use the existing agent command path, not a separate task layer. `src/agent/commands/schematic-request.js` recognizes the player-facing request forms. The agent routes recognized requests through its existing command execution flow in `src/agent/agent.js` and `src/agent/commands/index.js`; `src/agent/commands/actions.js` registers build and material-preview actions, while `src/agent/commands/queries.js` registers catalogue listing. Execution and validation are implemented in `src/agent/library/schematic/`.
 
-The runtime also retains its named JSON command interface for model-generated commands. Human chat syntax and the supported options belong in the [player guide](USER_GUIDE.md), rather than being duplicated here.
+The runtime also retains its named JSON command interface for model-generated commands. The [player guide](USER_GUIDE.md) has the complete grammar and safety details; the short paired examples here show how natural requests, bang commands, and model actions map to the same behavior.
+
+## Find and select sites
+
+`!findSchematicSite` is a read-only evaluation that stores up to five one-based options in session working memory. Its six ordered tiers are: delicate at the origin; clearing at the origin; clearing across horizontal candidates; bounded upward raise; bounded grading at the origin (and horizontally only with search enabled); and destructive full-footprint evaluation only when the maximum tier allows it. `maxTier=clearing` includes both clearing tiers; higher maxima include lighter tiers, and grading is the default. A finder result is advice, never a world edit or demolition approval.
+
+All five build policies have equivalent player, bang, and model forms:
+
+| Policy | Natural English | Bang command | Model action |
+| --- | --- | --- | --- |
+| Delicate | `Andy, build pack1/04_pagoda without clearing` | `!buildSchematic pack1 04_pagoda delicate` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"delicate"}}` |
+| Clearing | `Andy, build pack1/04_pagoda clear grass` | `!buildSchematic pack1 04_pagoda clearing` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"clearing"}}` |
+| Raise | `Andy, build pack1/04_pagoda raise` | `!buildSchematic pack1 04_pagoda raise` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"raise"}}` |
+| Grading | `Andy, build pack1/04_pagoda grade the slope` | `!buildSchematic pack1 04_pagoda grading` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"grading"}}` |
+| Destructive | `Andy, build pack1/04_pagoda demolish and rebuild` | `!buildSchematic pack1 04_pagoda destructive` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"destructive"}}` |
+
+For discovery counts 1 through 5, natural requests say `find a spot`, `find 2 spots`, `find 3 spots`, `find 4 spots`, or `find 5 spots`; the bang/model equivalent supplies the same `options` value, for example `!findSchematicSite pack1 04_pagoda options=3` or `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":3}}`. One option stops at the first safe result in the lowest successful tier. Counts 2–5 continue through tiers for spaced, distinct origins. Discovery uses one shared 250,000-read/two-second bound; it may return fewer complete options with a truncation reason, but incomplete/cancelled scans never become selectable.
+
+Natural numeric-prefix selectors include `find a spot for 04 of pack1` and `find a spot for #02 from pack1`; a model call uses a string prefix such as `{"name":"findSchematicSite","params":{"pack":"pack1","prefix":"02"}}`. Prefixes are literal and pack-scoped; collisions across files, releases, or formats are refused. Bang find uses an exact pack and name. For orientation and location, natural `find a spot for pack1/04_pagoda facing east at x=120 y=64 z=-30`, bang `!findSchematicSite pack1 04_pagoda east x=120 y=64 z=-30`, and model `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","orientation":"east","x":120,"y":64,"z":-30}}` use the same cardinal orientation and complete finite coordinate triple.
+
+Select a remembered result without repeating coordinates with `Andy, build option 2`, `!buildSchematic option=2`, or `{"name":"buildSchematic","params":{"option":2}}`. This session-only list is invalidated by replacement discovery, stop/cancellation, another build, session/world/source/orientation changes, or stale site state; a stale selection requires a fresh find, then fresh site validation. Destructive discovery (`including demolition` or `maxTier=destructive`) and choosing a destructive option are not approval. Execution still requires separate explicit demolition confirmation and fresh full-footprint hazard checks. Continuation remains a separate journal-based action: `Andy, continue building`, `!continueSchematic`, or `{"name":"continueSchematic","params":{}}`.
 
 ## Package patch
 

@@ -87,6 +87,7 @@ These names are registered in the current runtime. The bot can explain command-s
 | Command | Purpose |
 | --- | --- |
 | `!previewSchematicMaterials` | Show a non-destructive, active-registry-verified survival material preview for one exact compiled schematic. |
+| `!findSchematicSite` | Inspect a schematic without edits and remember up to five safe, spaced site options for this session. |
 | `!buildSchematic` | Build one exact compiled schematic at the bot's floored position or an optional explicit coordinate triple. |
 | `!continueSchematic` | Explicitly analyze and, when policy allows, continue the latest remembered operation at its saved site. |
 
@@ -100,7 +101,7 @@ The twelve local keys and built-in defaults are:
 
 | [`settings.js`](../settings.js) key | Default | Accepted values |
 | --- | --- | --- |
-| `schematic_placement_mode` | `delicate` | `delicate`, `raise`, `clearing`, `grading`, `destructive` |
+| `schematic_placement_mode` | `delicate` | `delicate`, `clearing`, `raise`, `grading`, `destructive` |
 | `schematic_continuation_policy` | `ask` | `ask`, `allow`, `deny`, `off` |
 | `schematic_search_radius` | `4` | Integer `0`–`16` |
 | `schematic_search_threshold` | `9` | Integer `1`–`4097`, strict full-grid mismatch threshold |
@@ -148,8 +149,9 @@ The repeated `example-pack/example-schematic` selection is a reusable placeholde
 
 - Addressed build: `Andy, build example-pack/example-schematic clearing facing east`
 - Concise bang build: `!buildSchematic example-pack example-schematic clearing east`
-- Advanced clearing options: `Andy, build example-pack/example-schematic clearing radius=3 threshold=8 strategy=all step=2 selection=exhaustive bisectDepth=1`
-- Addressed bounded grading: `Andy, build example-pack/example-schematic grading gradingMaxCut=2 gradingMaxFill=2 gradingMaxReads=4096 gradingMaxEdits=128`
+- Advanced clearing options: `!buildSchematic example-pack example-schematic clearing radius=3 threshold=8 strategy=all step=2 selection=exhaustive bisectDepth=1`
+- Addressed grading: `Andy, build example-pack/example-schematic grade the slope`
+- Advanced grading options: `!buildSchematic example-pack example-schematic grading gradingMaxCut=2 gradingMaxFill=2 gradingMaxReads=4096 gradingMaxEdits=128`
 - Concise destructive rebuild: `!buildSchematic example-pack example-schematic destructive`
 - Addressed continuation: `Andy, continue the last schematic`
 - Concise continuation: `!continueSchematic`
@@ -165,6 +167,59 @@ The model interface remains a named-parameter JSON command, for example:
 ```command
 {"name":"buildSchematic","params":{"pack":"example-pack","name":"example-schematic","mode":"clearing","orientation":"east"}}
 ```
+
+## Find and choose a schematic site
+
+`!findSchematicSite` is read-only: it inspects the world, reports indexed origins and preparation summaries, and remembers at most five choices in session working memory. It does not clear, grade, raise, demolish, place blocks, or write a build-recovery journal. The examples use a placeholder selector; replace it with a validated catalog entry.
+
+### The six discovery tiers
+
+The finder checks these tiers in order, stopping at the configured maximum tier:
+
+1. **Delicate at the requested origin:** exact matching cells and air-only placement; no preparation.
+2. **Clearing at the origin:** only the reviewed natural-vegetation allowlist may be cleared.
+3. **Clearing with horizontal search:** evaluates same-height offsets inside the configured radius; no slope-following.
+4. **Raise with vertical search:** checks bounded upward origins and a conservative foundation; never digs.
+5. **Grading:** bounded cut/fill at the origin, with horizontal candidates only when search is enabled; it is limited to verified natural terrain and grading budgets.
+6. **Destructive:** full-footprint demolition/rebuild evaluation, only when destructive is the requested/configured maximum; every candidate remains advisory.
+
+`maxTier=delicate` stops after tier 1. `maxTier=clearing` includes tiers 2–3; `raise` includes tier 4 and all lighter tiers; `grading` includes tier 5 and lighter tiers (the default); `destructive` includes all six. The preparation policies are delicate, clearing, raise, grading, and destructive; horizontal search is a modifier, not a sixth policy. For a direct build, these paired natural, bang, and model forms select each policy:
+
+| Policy | Natural English | Bang command | Model action |
+| --- | --- | --- | --- |
+| Delicate | `Andy, build pack1/04_pagoda without clearing` | `!buildSchematic pack1 04_pagoda delicate` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"delicate"}}` |
+| Clearing | `Andy, build pack1/04_pagoda clear grass` | `!buildSchematic pack1 04_pagoda clearing` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"clearing"}}` |
+| Raise | `Andy, build pack1/04_pagoda raise` | `!buildSchematic pack1 04_pagoda raise` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"raise"}}` |
+| Grading | `Andy, build pack1/04_pagoda grade the slope` | `!buildSchematic pack1 04_pagoda grading` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"grading"}}` |
+| Destructive | `Andy, build pack1/04_pagoda demolish and rebuild` | `!buildSchematic pack1 04_pagoda destructive` | `{"name":"buildSchematic","params":{"pack":"pack1","name":"04_pagoda","mode":"destructive"}}` |
+
+The natural policy phrases express a direct build mode. For discovery, use a maximum tier instead; for example, `Andy, find a spot for pack1/04_pagoda grade the slope`, `!findSchematicSite pack1 04_pagoda maxTier=grading`, or `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","maxTier":"grading"}}`. The six tiers are finder stages, not six placement policies.
+
+### Requesting one to five alternatives
+
+`options` is an integer from 1 to 5. One option stops at the first complete safe result in the lowest successful tier, even if selection policy is exhaustive. Requests for 2–5 keep scanning later tiers and collect distinct origins until the requested count, maximum tier, shared read budget, or deadline is reached. Alternatives must be at least `minSpacing` horizontal blocks apart; vertical copies of one footprint do not count as separate choices. Search results are ordered deterministically by tier and candidate order, and each result includes its one-based index, coordinates, recommended policy, and preparation summary.
+
+| Count | Natural English | Bang command | Model action |
+| --- | --- | --- | --- |
+| 1 | `Andy, find a spot for pack1/04_pagoda` | `!findSchematicSite pack1 04_pagoda options=1` | `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":1}}` |
+| 2 | `Andy, find 2 spots for pack1/04_pagoda` | `!findSchematicSite pack1 04_pagoda options=2` | `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":2}}` |
+| 3 | `Andy, find 3 spots for pack1/04_pagoda` | `!findSchematicSite pack1 04_pagoda options=3` | `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":3}}` |
+| 4 | `Andy, find 4 spots for pack1/04_pagoda` | `!findSchematicSite pack1 04_pagoda options=4` | `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":4}}` |
+| 5 | `Andy, find 5 spots for pack1/04_pagoda` | `!findSchematicSite pack1 04_pagoda options=5` | `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","options":5}}` |
+
+No safe site and fewer-than-requested alternatives are reported distinctly. Search is bounded by one shared 250,000-read/two-second ceiling; grading's configured read limit may tighten the work. A budget/deadline stop may return only fully checked candidates with a truncation reason. Incomplete inspection, cancellation, or changed world/session identity cannot publish a selectable result. For bounded horizontal grading search, natural `find a flat spot` enables the search modifier; the model action can set `search: true`. Radius, strategy, step, and bisection bounds can further limit candidate sampling.
+
+### Numeric prefixes, directions, and coordinates
+
+Natural prefix selectors preserve filename digits: `Andy, find a spot for 04 of pack1` and `Andy, find a spot for #02 from pack1`. Model actions use `{"name":"findSchematicSite","params":{"pack":"pack1","prefix":"02","options":3}}`; a bang finder command uses an exact pack and schematic name. Prefix matching is confined to that pack and the literal filename prefix (`02` does not become `2` or match `020`); multiple matching files, releases, or formats are refused instead of guessed. For a direct build, `Andy, build schematic #02 from pack1`, `!buildSchematic pack1 02_pagoda`, and `{"name":"buildSchematic","params":{"pack":"pack1","prefix":"02"}}` illustrate natural, bang, and model selection surfaces.
+
+Cardinal direction controls authored orientation, not the bot's facing: `Andy, find a spot for pack1/04_pagoda facing east`, `!findSchematicSite pack1 04_pagoda east`, and `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","orientation":"east"}}` are equivalent orientation requests. Coordinates are optional but must be supplied as a complete finite triple. Natural forms include `at 120 64 -30` and `at x=120 y=64 z=-30`; bang/model forms use `x=120 y=64 z=-30` or named JSON values. For example: `!findSchematicSite pack1 04_pagoda east x=120 y=64 z=-30` and `{"name":"findSchematicSite","params":{"pack":"pack1","name":"04_pagoda","orientation":"east","x":120,"y":64,"z":-30}}`. Values are floored once, including negative fractions.
+
+### Select a remembered option safely
+
+Choose an indexed result without repeating its coordinates: `Andy, build option 2`, `!buildSchematic option=2`, or `{"name":"buildSchematic","params":{"option":2}}`. `use spot 2` and `go with #2` are natural selection variants. Options live only in the current session and are tied to the exact schematic source, orientation, world, and candidate snapshot. A replacement discovery invalidates the previous list before it scans; `!stop`, another build, interruption/cancellation, lost session, changed world/source/orientation, or stale site state also invalidates it. If the site changed, selection is rejected and you must discover again; it never silently relocates or escalates the selected build. Selection freshly revalidates the chosen site before any edits.
+
+Discovery of destructive candidates—including `including demolition`, `maxTier=destructive`, or selecting a destructive option—is never demolition approval. A selected destructive result requires the separate explicit demolition-confirmation lifecycle and a fresh full-footprint hazard check. No finder or remembered option can approve destruction. Continuation is separate: it consults the durable operation journal, not site-option memory; use `Andy, continue building`, `!continueSchematic`, or `{"name":"continueSchematic","params":{}}` for an explicit continuation request.
 
 ## Discover schematics and preview survival materials
 

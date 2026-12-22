@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import settings from '../../settings.js';
 import {
     DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
@@ -40,6 +41,34 @@ test('schematic settings are absent and the resolver uses built-in defaults', ()
         allowsDestructiveClassification: false,
         allowsGradingClassification: false,
     });
+});
+
+test('commented settings reference defaults agree with the placement resolver', async () => {
+    const source = await readFile(new URL('../../settings.js', import.meta.url), 'utf8');
+    const settingOptions = {
+        schematic_placement_mode: 'mode',
+        schematic_continuation_policy: 'continuationPolicy',
+        schematic_search_radius: 'radius',
+        schematic_search_threshold: 'threshold',
+        schematic_search_strategy: 'strategy',
+        schematic_search_step: 'step',
+        schematic_search_policy: 'selection',
+        schematic_search_bisect_depth: 'bisectDepth',
+        schematic_search_options: 'options',
+        schematic_search_max_tier: 'maxTier',
+        schematic_search_min_spacing: 'minSpacing',
+        schematic_grading_max_cut: 'gradingMaxCut',
+        schematic_grading_max_fill: 'gradingMaxFill',
+        schematic_grading_max_reads: 'gradingMaxReads',
+        schematic_grading_max_edits: 'gradingMaxEdits',
+    };
+
+    for (const [setting, option] of Object.entries(settingOptions)) {
+        const line = source.match(new RegExp(`^\\s*// "${setting}": ([^,]+), //`, 'm'));
+        assert.ok(line, `settings.js is missing the inert ${setting} reference`);
+        assert.equal(JSON.parse(line[1]), DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[option],
+            `${setting} reference should agree with the resolver's ${option} default`);
+    }
 });
 
 test('each setting resolves to its corresponding effective option and records its source', () => {
