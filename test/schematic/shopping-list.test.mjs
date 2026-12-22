@@ -7,6 +7,8 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { createActiveRegistryAdapter, previewSchematicMaterials } from '../../src/agent/library/schematic/registry.js';
 import { buildCommand, executeCommand, getCommand } from '../../src/agent/commands/index.js';
+import { parseBoundedNbt } from '../../src/agent/library/schematic/nbt.js';
+import { readValidatedSchematicTree } from '../../src/agent/library/schematic/readers.js';
 
 function materialRegistry() {
     const items = [];
@@ -72,12 +74,43 @@ const int = (value) => { const out = Buffer.alloc(4); out.writeInt32BE(value); r
 const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
 const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
-function stoneSchematic() {
+const compoundList = (name, entries) => tag(9, name,
+    concat(byte(10), int(entries.length), ...entries.map((children) => concat(...children, byte(0)))));
+function stoneSchematic({ summary = null } = {}) {
     const palette = compound('Palette', [tag(3, 'minecraft:stone', int(0))]);
+    const metadata = summary === null ? [] : [compound('Metadata', [compound('MindcraftShoppingList', [
+        tag(3, 'SchemaVersion', int(1)), tag(8, 'TargetVersion', string('1.21.6')),
+        tag(3, 'DataVersion', int(1234)), compoundList('Entries', summary.map(({ state, count }) => [
+            tag(8, 'State', string(state)), tag(3, 'Count', int(count)),
+        ])),
+    ])])];
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
         tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
-        tag(3, 'PaletteMax', int(1)), palette, tag(7, 'BlockData', concat(int(1), byte(0)))]);
+        tag(3, 'PaletteMax', int(1)), palette, tag(7, 'BlockData', concat(int(1), byte(0))), ...metadata]);
 }
+
+async function readStoneSchematic(options = {}) {
+    const tree = (await parseBoundedNbt(stoneSchematic(options), 'big')).parsed;
+    const { adapter } = materialRegistry();
+    return readValidatedSchematicTree(tree, '1.21.6', 'sponge', {
+        registry: { release: '1.21.6', registry: adapter.registry },
+    });
+}
+
+test('shopping metadata reader exposes exact summaries and reports whole-summary fallback for stale quantities', async () => {
+    const valid = await readStoneSchematic({ summary: [{ state: 'minecraft:stone', count: 1 }] });
+    assert.deepEqual(valid.shoppingList, {
+        targetVersion: '1.21.6', dataVersion: 1234,
+        entries: [{ state: 'minecraft:stone', count: 1 }],
+    });
+    assert.deepEqual(valid.warnings, []);
+
+    const stale = await readStoneSchematic({ summary: [{ state: 'minecraft:cobblestone', count: 1 }] });
+    assert.equal(stale.shoppingList, undefined);
+    assert.deepEqual(stale.warnings.map(({ code }) => code), ['shopping-list-invalid']);
+    assert.match(stale.warnings[0].reason, /frequencies/);
+    assert.deepEqual(stale.indices, [0], 'wire structure remains available for the existing full-grid path');
+});
 
 test('preview command returns inventory shortfall without touching world or inventory', async (t) => {
     const original = process.env.SCHEMATICS_DIR;

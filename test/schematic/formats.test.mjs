@@ -14,13 +14,31 @@ const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values.map((value) => value & 0xff))));
 const intArray = (name, values) => tag(11, name, concat(int(values.length), ...values.map(int)));
+const compoundList = (name, entries) => tag(9, name,
+    concat(byte(10), int(entries.length), ...entries.map((children) => concat(...children, byte(0)))));
 
-function spongeDocument({ dataVersion = 1234, blockData = [0], palette = ['minecraft:stone'], compiler = false } = {}) {
+function shoppingEntry(state, count, { stateType = 8, countType = 3 } = {}) {
+    return [tag(stateType, 'State', stateType === 8 ? string(state) : int(7)),
+        tag(countType, 'Count', int(count))];
+}
+
+function shoppingMetadata({ schema = 1, target = '1.21.6', dataVersion = 1234,
+    entries = [['minecraft:stone', 1]], listType = 10 } = {}) {
+    const entryList = compoundList('Entries', entries.map(([state, count, options]) => shoppingEntry(state, count, options)));
+    const summary = compound('MindcraftShoppingList', [tag(3, 'SchemaVersion', int(schema)),
+        tag(8, 'TargetVersion', string(target)), tag(3, 'DataVersion', int(dataVersion)),
+        ...(listType === 10 ? [entryList] : [tag(listType, 'Entries', int(0))])]);
+    return [summary];
+}
+
+function spongeDocument({ dataVersion = 1234, blockData = [0], palette = ['minecraft:stone'],
+    compiler = false, dims = [1, 1, 1], metadata = null } = {}) {
     const paletteTag = compound('Palette', palette.map((state, index) => tag(3, state, int(index))));
     return compound('', [
         tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(dataVersion)),
-        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(2, 'Width', short(dims[0])), tag(2, 'Height', short(dims[1])), tag(2, 'Length', short(dims[2])),
         tag(3, 'PaletteMax', int(palette.length)), paletteTag, byteArray('BlockData', blockData),
+        ...(metadata === null ? [] : [compound('Metadata', metadata)]),
         ...(compiler ? [intArray('Offset', [0, 0, 0]), tag(9, 'BlockEntities', concat(byte(10), int(0))),
             tag(9, 'Entities', concat(byte(10), int(0)))] : []),
     ]);
@@ -46,6 +64,7 @@ const states = [
 function activeRegistry(dataVersion = 1234, release = '1.21.6') {
     return { release, dataVersion, blocksByName: {
         stone: { states: [] }, oak_log: { states }, air: { states: [] },
+        cave_air: { states: [] }, void_air: { states: [] },
     } };
 }
 
@@ -60,6 +79,71 @@ test('selected Sponge v2 validates default shape and preserves palette voxel sem
     assert.throws(() => validateSpongeStructure(tree, { compilerShape: true }), /compiler Offset/);
     assert.equal(validateSpongeStructure(await parsed(spongeDocument({ compiler: true })),
         { compilerShape: true }).format, 'sponge');
+});
+
+test('Sponge exposes only isolated complete shopping metadata validated against mandatory wire frequencies', async () => {
+    const metadata = shoppingMetadata({ entries: [['minecraft:stone', 2]] });
+    const tree = await parsed(spongeDocument({ dims: [2, 1, 1], blockData: [0, 0], metadata }));
+    const structure = validateSpongeStructure(tree, { release: '1.21.6' });
+    assert.deepEqual(structure.shoppingList, {
+        targetVersion: '1.21.6', dataVersion: 1234,
+        entries: [{ state: 'minecraft:stone', count: 2 }],
+    });
+    assert.ok(Object.isFrozen(structure.shoppingList));
+    assert.ok(Object.isFrozen(structure.shoppingList.entries));
+    const validated = readValidatedSchematicTree(tree, '1.21.6', 'sponge', { registry: activeRegistry() });
+    assert.deepEqual(validated.shoppingList, structure.shoppingList);
+    assert.deepEqual(validated.warnings, []);
+});
+
+test('malformed, legacy, duplicate, air, and same-volume-stale summaries are nonfatal structured fallbacks', async () => {
+    const cases = [
+        ['wrong summary tag', [tag(3, 'MindcraftShoppingList', int(1))]],
+        ['wrong schema', shoppingMetadata({ schema: 2 })],
+        ['wrong target release', shoppingMetadata({ target: '1.21.5' })],
+        ['wrong summary DataVersion', shoppingMetadata({ dataVersion: 1235 })],
+        ['wrong State tag', shoppingMetadata({ entries: [['minecraft:stone', 1, { stateType: 3 }]] })],
+        ['wrong Entries tag', shoppingMetadata({ listType: 3 })],
+        ['duplicate states', shoppingMetadata({ entries: [['minecraft:stone', 1], ['minecraft:stone', 1]] })],
+        ['air state', shoppingMetadata({ entries: [['minecraft:air', 1]] })],
+        ['empty entries for occupied volume', shoppingMetadata({ entries: [] })],
+        ['same-volume wrong state/count', shoppingMetadata({ entries: [['minecraft:dirt', 1]] })],
+    ];
+    for (const [label, metadata] of cases) {
+        const tree = await parsed(spongeDocument({ metadata }));
+        const result = readValidatedSchematicTree(tree, '1.21.6', 'sponge', { registry: activeRegistry() });
+        assert.equal(result.shoppingList, undefined, label);
+        assert.equal(result.warnings[0]?.code, 'shopping-list-invalid', label);
+        assert.match(result.warnings[0]?.reason ?? '', /.+/, label);
+        assert.equal(result.states[0].name, 'stone', label);
+    }
+    const legacy = readValidatedSchematicTree(await parsed(spongeDocument()),
+        '1.21.6', 'sponge', { registry: activeRegistry() });
+    assert.equal(legacy.shoppingList, undefined);
+    assert.deepEqual(legacy.warnings, []);
+});
+
+test('empty summary is valid for an all-air grid, while malformed optional metadata cannot bypass fatal validation', async () => {
+    const allAir = await parsed(spongeDocument({ palette: ['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air'],
+        blockData: [0, 1, 2], dims: [3, 1, 1], metadata: shoppingMetadata({ entries: [] }) }));
+    const valid = readValidatedSchematicTree(allAir, '1.21.6', 'sponge', { registry: activeRegistry() });
+    assert.deepEqual(valid.shoppingList.entries, []);
+    assert.deepEqual(valid.warnings, []);
+
+    const badSummary = await parsed(spongeDocument({ metadata: [tag(3, 'MindcraftShoppingList', int(1))] }));
+    const badWire = await parsed(spongeDocument({ blockData: [1],
+        metadata: [tag(3, 'MindcraftShoppingList', int(1))] }));
+    assert.throws(() => readValidatedSchematicTree(badWire, '1.21.6', 'sponge', {
+        registry: activeRegistry(),
+    }), /out-of-range palette index/);
+    const wrongRegistry = activeRegistry();
+    delete wrongRegistry.blocksByName.stone;
+    assert.throws(() => readValidatedSchematicTree(badSummary, '1.21.6', 'sponge', {
+        registry: wrongRegistry,
+    }), /absent from the active registry/);
+    const wrongRootMetadata = await parsed(spongeDocument());
+    wrongRootMetadata.value.Metadata = { type: 'int', value: 1 };
+    assert.throws(() => validateSpongeStructure(wrongRootMetadata), /Metadata must be a compound/);
 });
 
 test('selected MCEdit maps own exact metadata first and discloses own zero fallback', async () => {

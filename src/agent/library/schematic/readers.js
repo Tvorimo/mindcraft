@@ -163,17 +163,22 @@ function legacyStates(structure, options, active) {
 }
 
 function validateSponge(parsed, active, options) {
-    const structure = validateSpongeStructure(parsed, { compilerShape: options.compilerShape ?? false });
+    const structure = validateSpongeStructure(parsed, {
+        compilerShape: options.compilerShape ?? false,
+        release: options.release,
+    });
     if (structure.dataVersion !== active.dataVersion) {
         throw new Error(`Sponge DataVersion ${structure.dataVersion} does not match active registry DataVersion ${active.dataVersion}`);
     }
     const states = structure.states.map((raw) => validateActiveState(active.registry,
         parseStateName(raw, 'Sponge'), 'Sponge'));
+    const warnings = structure.shoppingListWarning ? [structure.shoppingListWarning] : [];
     return Object.freeze({ format: 'sponge', version: options.release, dataVersion: structure.dataVersion,
         dims: structure.dims, states: Object.freeze(states), indices: structure.indices,
         ...(structure.offsetPresent ? { offset: structure.offset } : {}),
         ...(structure.anchor === null ? {} : { anchor: structure.anchor }),
-        warnings: Object.freeze([]) });
+        ...(structure.shoppingList ? { shoppingList: structure.shoppingList } : {}),
+        warnings: Object.freeze(warnings) });
 }
 
 function validateMcEdit(parsed, active, options) {

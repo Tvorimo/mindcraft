@@ -56,6 +56,59 @@ function readOptionalDataVersion(root, format) {
     return value.value;
 }
 
+function shoppingSummary(metadata, dataVersion, volume, frequencies, release) {
+    const field = ownData(metadata, 'MindcraftShoppingList');
+    if (!field.present) return { summary: null, warning: null };
+    const invalid = (reason) => ({ summary: null, warning: Object.freeze({
+        code: 'shopping-list-invalid', reason,
+        message: `MindcraftShoppingList ignored: ${reason}`,
+    }) });
+    const summary = tagValue(metadata, 'MindcraftShoppingList', 'compound');
+    if (!summary.present || !summary.value || typeof summary.value !== 'object' || Array.isArray(summary.value)) {
+        return invalid('summary must be a compound');
+    }
+    const value = summary.value;
+    const schema = tagValue(value, 'SchemaVersion', 'int');
+    if (!schema.present || schema.value !== 1) return invalid('unsupported or invalid SchemaVersion');
+    const target = tagValue(value, 'TargetVersion', 'string');
+    if (!target.present || typeof target.value !== 'string' || target.value !== release) {
+        return invalid('TargetVersion does not match the selected release');
+    }
+    const summaryDataVersion = tagValue(value, 'DataVersion', 'int');
+    if (!summaryDataVersion.present || summaryDataVersion.value !== dataVersion) {
+        return invalid('DataVersion does not match the root DataVersion');
+    }
+    const entriesTag = tagValue(value, 'Entries', 'list');
+    const entriesType = entriesTag.present ? ownData(entriesTag.value, 'type') : { present: false };
+    const entriesValue = entriesTag.present ? ownData(entriesTag.value, 'value') : { present: false };
+    const entries = entriesType.value === 'compound' && entriesValue.present
+        ? copyDenseArray(entriesValue.value) : null;
+    if (!entries) return invalid('Entries must be a list of compounds');
+
+    const counts = new Map();
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return invalid('entry must be a compound');
+        const state = tagValue(entry, 'State', 'string');
+        const count = tagValue(entry, 'Count', 'int');
+        if (!state.present || typeof state.value !== 'string' || !state.value) return invalid('State must be a string');
+        if (!count.present || !Number.isSafeInteger(count.value) || count.value <= 0 || count.value > volume) {
+            return invalid('Count must be a positive int within the schematic volume');
+        }
+        if (/^minecraft:(?:air|cave_air|void_air)(?:\[|$)/.test(state.value)) {
+            return invalid('air states are not permitted in Entries');
+        }
+        if (counts.has(state.value)) return invalid('duplicate State entry');
+        counts.set(state.value, count.value);
+    }
+    if (counts.size !== frequencies.size || [...frequencies].some(([state, count]) => counts.get(state) !== count)) {
+        return invalid('Entries do not exactly match BlockData state frequencies');
+    }
+    const isolatedEntries = [...counts].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+        .map(([state, count]) => Object.freeze({ state, count }));
+    return { summary: Object.freeze({ targetVersion: target.value, dataVersion: summaryDataVersion.value,
+        entries: Object.freeze(isolatedEntries) }), warning: null };
+}
+
 function integerVectorTag(compound, key, format) {
     const field = ownData(compound, key);
     if (!field.present) return { present: false, value: [0, 0, 0] };
@@ -69,8 +122,9 @@ function integerVectorTag(compound, key, format) {
 }
 
 /** Validate the selected Sponge v2 structure; compiler-only fields are opt-in. */
-export function validateSpongeStructure(parsed, { compilerShape = false } = {}) {
+export function validateSpongeStructure(parsed, { compilerShape = false, release = null } = {}) {
     if (typeof compilerShape !== 'boolean') throw new TypeError('compilerShape must be a boolean');
+    if (release !== null && typeof release !== 'string') throw new TypeError('release must be a string or null');
     const root = requireCompound(parsed, 'Sponge v2');
     const fail = (message) => { throw new Error(`Invalid Sponge v2 schematic: ${message}`); };
     const version = tagValue(root, 'Version', 'int');
@@ -93,16 +147,18 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
     catch (error) { fail(error.message.replace(/^Invalid Sponge v2 schematic: /, '')); }
 
     let anchor = null;
+    let metadata = null;
     const metadataField = ownData(root, 'Metadata');
     if (metadataField.present) {
-        const metadata = tagValue(root, 'Metadata', 'compound');
-        if (!metadata.present || !metadata.value || typeof metadata.value !== 'object' || Array.isArray(metadata.value)) {
+        const metadataTag = tagValue(root, 'Metadata', 'compound');
+        if (!metadataTag.present || !metadataTag.value || typeof metadataTag.value !== 'object' || Array.isArray(metadataTag.value)) {
             fail('Metadata must be a compound');
         }
-        const anchorField = ownData(metadata.value, 'MindcraftAnchor');
+        metadata = metadataTag.value;
+        const anchorField = ownData(metadata, 'MindcraftAnchor');
         if (anchorField.present) {
             let parsedAnchor;
-            try { parsedAnchor = integerVectorTag(metadata.value, 'MindcraftAnchor', 'Sponge v2'); }
+            try { parsedAnchor = integerVectorTag(metadata, 'MindcraftAnchor', 'Sponge v2'); }
             catch (error) { fail(`Metadata.MindcraftAnchor ${error.message.replace(/^Invalid Sponge v2 schematic: MindcraftAnchor /, '')}`); }
             anchor = parsedAnchor.value;
             if (anchor.some((value, axis) => value < 0 || value >= dims[axis])) {
@@ -148,6 +204,7 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
         fail('BlockData must be a byteArray');
     }
     const indices = [];
+    const frequencies = new Map();
     for (let cursor = 0; cursor < bytes.length;) {
         let value = 0;
         let shift = 0;
@@ -164,12 +221,20 @@ export function validateSpongeStructure(parsed, { compilerShape = false } = {}) 
             fail('noncanonical or out-of-range palette index');
         }
         indices.push(value);
+        const state = states[value];
+        if (!/^minecraft:(?:air|cave_air|void_air)(?:\[|$)/.test(state)) {
+            frequencies.set(state, (frequencies.get(state) ?? 0) + 1);
+        }
         if (indices.length > volume) fail('too many voxels');
     }
     if (indices.length !== volume) fail('voxel count does not match dimensions');
+    const shopping = metadata === null ? { summary: null, warning: null }
+        : shoppingSummary(metadata, dataVersion.value, volume, frequencies, release);
     return Object.freeze({ format: 'sponge', version: 2, dataVersion: dataVersion.value,
         dims: Object.freeze(dims), offset: Object.freeze(offset.value), offsetPresent: offset.present,
-        anchor: anchor === null ? null : Object.freeze(anchor), states: Object.freeze(states), indices: Object.freeze(indices) });
+        anchor: anchor === null ? null : Object.freeze(anchor), states: Object.freeze(states), indices: Object.freeze(indices),
+        ...(shopping.summary ? { shoppingList: shopping.summary } : {}),
+        ...(shopping.warning ? { shoppingListWarning: shopping.warning } : {}) });
 }
 
 /** Validate the selected classic MCEdit/legacy structure without format detection. */
