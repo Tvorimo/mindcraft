@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearingCandidateOffsets, clearingPlannerLimits, planClearingSchematicSite } from '../../src/agent/library/schematic/planner.js';
+import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite } from '../../src/agent/library/schematic/planner.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
 import { revalidateClearingSchematicSite } from '../../src/agent/library/schematic/site-validation.js';
 
@@ -152,6 +152,37 @@ test('fake monotonic clock and read limit bound the search', async () => {
     assert.equal(bounded.reads.length, 1);
     assert.equal(clearingPlannerLimits.maxWorldReads, 250_000);
     assert.equal(clearingPlannerLimits.maxDurationMs, 2_000);
+});
+
+test('one shared scan context accounts reads across planner calls without resetting its budget', async () => {
+    const f = fixture(1);
+    const context = createSchematicScanContext(f.bot, options({ maxWorldReads: 1 }));
+    const first = await planClearingSchematicSite(f.bot, f.schematic, options({ radius: 0, scanContext: context }));
+    assert.equal(first.search.reads, 1);
+    await assert.rejects(planClearingSchematicSite(f.bot, f.schematic, options({ radius: 0, scanContext: context })),
+        { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(context.stats.reads, 1);
+});
+
+test('candidate orchestration yields within large candidates and between candidates', async () => {
+    const f = fixture(130, new Map([['0,64,0', block('poppy')], ['129,64,0', block('poppy')]]));
+    let yields = 0;
+    const result = await planClearingSchematicSite(f.bot, f.schematic,
+        options({ radius: 1, strategy: 'all', threshold: 2, yieldControl: () => { yields++; return Promise.resolve(); } }));
+    assert.deepEqual([result.dx, result.dz, result.obstructions], [-1, 0, 1]);
+    assert.equal(result.search.reads, 260);
+    assert.equal(result.search.candidatesVisited, 2);
+    assert.equal(yields, 3); // two 128-cell checkpoints plus a candidate-boundary yield
+});
+
+test('a read-budget stop inside a later candidate refuses the earlier incumbent as a partial scan', async () => {
+    const f = fixture(2, new Map([['0,64,0', block('poppy')]]));
+    const context = createSchematicScanContext(f.bot, options({ maxWorldReads: 3 }));
+    await assert.rejects(planClearingSchematicSite(f.bot, f.schematic,
+        options({ radius: 1, strategy: 'all', threshold: 3, selection: 'exhaustive', scanContext: context })),
+    { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(context.stats.reads, 3);
+    assert.equal(f.writes(), 0);
 });
 
 test('fresh pre-edit revalidation accepts unchanged snapshots and rejects stale terrain', async () => {
