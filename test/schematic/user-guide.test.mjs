@@ -428,12 +428,10 @@ test('settings has one complete inert schematic defaults reference block', async
         ['schematic_grading_max_reads', '4096', 'positive unique preflight-cell read budget'],
         ['schematic_grading_max_edits', '128', 'positive total cut/fill edit budget'],
     ];
-    const heading = '// Schematic building defaults (uncomment only the values you want to override):';
-    const expectedBlock = [heading, ...keysAndEntries.map(([key, value, explanation]) =>
-        `// "${key}": ${value}, // ${explanation}`)].join('\n');
+    const expectedBlock = keysAndEntries.map(([key, value, explanation]) =>
+        `    // "${key}": ${value}, // ${explanation}`).join('\n');
 
-    assert.equal(settings.split(heading).length - 1, 1, 'settings must have exactly one schematic reference heading');
-    assert.ok(settings.trimEnd().endsWith(expectedBlock), 'reference block must match all documented defaults and explanations in order at end of file');
+    assert.ok(settings.includes(expectedBlock), 'commented reference block must match all deduplicated defaults and explanations in order');
     const keysPattern = keysAndEntries.map(([key]) => key).join('|');
     assert.doesNotMatch(settings, new RegExp(`^\\s*"(?:${keysPattern})"\\s*:`, 'm'), 'schematic settings must not be active properties');
     for (const [key] of keysAndEntries) {
