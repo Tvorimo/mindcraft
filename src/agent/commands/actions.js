@@ -2342,6 +2342,10 @@ async function continueSchematic(agent) {
                     schematicOperationIdentities.set(agent, identity);
                 }
             },
+            onExecutionClaim: ({ identity }) => {
+                continuation.identity = identity;
+                schematicOperationIdentities.set(agent, identity);
+            },
             loadSchematic: async (record, options) => {
                 if (!continuationContextMatches(agent, source, record)) {
                     throw new Error('remembered operation owner, world, or dimension no longer matches');
