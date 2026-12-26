@@ -8,7 +8,7 @@ import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
-import { cancelSchematicBuild } from './commands/actions.js';
+import { cancelSchematicBuild, invalidateSchematicSiteMemory } from './commands/actions.js';
 import { parseSchematicRequest } from './commands/schematic-request.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
@@ -31,6 +31,7 @@ export class Agent {
      *     recent behaviors log, and reaches the agent with its next prompt, whenever that comes.
      */
     async start(load_mem=false, init_message=null, note=null) {
+        invalidateSchematicSiteMemory(this, 'session-lost');
         // messages from other bots (!messageBot) that wait for this agent's next prompt, and the ones that wake it
         this.bot_messages = [];
         this.bot_interrupts = [];
