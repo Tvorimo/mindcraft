@@ -1140,6 +1140,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             check();
         }
 
+        const completed = recoveryRecord?.completed ?? new Set();
+        const serverDefaultedCells = new Set();
         if (recoveryRecord) {
             const resumedSnapshots = [...candidate.site.snapshots];
             for (let index = 0; index < plan.cells.length; index++) {
@@ -1569,8 +1571,6 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             }
         }
 
-        const completed = new Set();
-        const serverDefaultedCells = new Set();
         const serverDefaultedProperties = new Map();
         const neighborUpdatedGates = new Set();
         const placementCells = placementOrder
