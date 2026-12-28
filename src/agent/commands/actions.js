@@ -1358,7 +1358,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
     return ensureAccess;
 }
 
-async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
+export async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
     ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false,
     pendingTemporaryConfirmations, validateGroundSupport,
     ensureCreativeScaffoldItem, removeAccessTemporaryBlock }) {

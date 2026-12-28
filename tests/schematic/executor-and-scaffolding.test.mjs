@@ -8,8 +8,9 @@ import test from 'node:test';
 import process from 'node:process';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
+import { Vec3 as MinecraftVec3 } from 'vec3';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
-import { createSchematicReachAccessAdapter, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
+import { createSchematicReachAccessAdapter, placeSchematicCell, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -2316,6 +2317,44 @@ test('non-cheat jungle-stair placement accepts the server-defaulted facing and h
     assert.match(result, /completed/);
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs', 'the correctly named block is confirmed with server-defaulted state');
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the placement remains on the non-cheat API path');
+});
+
+test('overlapping placement requests a forced retreat before placing', async (t) => {
+    const target = { x: 0, y: 64, z: 0 };
+    const standoff = { x: -0.5, y: 64, z: 0.5 };
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]), {
+        botPosition: { x: 0.5, y: 64, z: 0.5 },
+    });
+    const requests = [];
+    const events = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (...args) => {
+        events.push('place');
+        assert.deepEqual(f.bot.entity.position, standoff, 'placement occurs from the safe standoff');
+        return placeBlock(...args);
+    };
+
+    await placeSchematicCell({ bot: f.bot, cell: { name: 'stone', properties: {} }, position: target,
+        Vec3Class: MinecraftVec3, ensureAccess: (request) => {
+            requests.push({ purpose: request.purpose, forceMovement: request.forceMovement });
+            if (request.purpose === 'scaffold-retreat') {
+                assert.equal(request.forceMovement, true);
+                assert.deepEqual(request.position, target);
+                assert.equal(f.counts().placements, 0, 'no placement occurs before retreat');
+                assert.deepEqual(f.bot.entity.position, { x: 0.5, y: 64, z: 0.5 });
+                events.push('retreat');
+                f.bot.entity.position = { ...standoff };
+            }
+            return true;
+        } });
+
+    assert.deepEqual(requests, [
+        { purpose: 'schematic-placement', forceMovement: undefined },
+        { purpose: 'scaffold-retreat', forceMovement: true },
+    ]);
+    assert.deepEqual(events, ['retreat', 'place']);
+    assert.equal(f.counts().placements, 1);
+    assert.equal(f.world.get('0,64,0'), 'stone');
 });
 
 test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {
