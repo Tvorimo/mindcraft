@@ -44,6 +44,9 @@ function closerRejection(candidate, incumbent) {
         (candidate.candidateDistanceSquared === incumbent.candidateDistanceSquared && candidate.candidateRank < incumbent.candidateRank);
 }
 
+export const rankSchematicRejection = rankedRejection;
+export const isCloserSchematicRejection = closerRejection;
+
 function searchStopEvidence(best, requestedOrigin, evaluatedCandidates, truncationReason) {
     const base = best ?? createSchematicRejectionEvidence({ requestedOrigin, reason: 'unavailable',
         clearing: 'unproven', destructive: 'unavailable' });
@@ -203,8 +206,10 @@ export async function planSchematicSite(bot, schematic, {
         const bounds = verifiedSchematicDimensionBounds(bot);
         const sizeY = (schematic.size ?? schematic.dimensions)?.y;
         if (!Number.isSafeInteger(sizeY) || sizeY < 1) throw new TypeError('schematic height must be a positive safe integer');
+        const gradingOnlyY = policy === 'grading' ? schematic.origin.y : null;
         origins = [...generateSurfaceCandidateOrigins({ origin: schematic.origin, radius, strategy, step, bisectDepth,
-            minY: bounds.minY - elevation, maxY: bounds.maxYExclusive - sizeY - elevation })];
+            minY: gradingOnlyY ?? bounds.minY - elevation,
+            maxY: gradingOnlyY ?? bounds.maxYExclusive - sizeY - elevation })];
     } else {
         origins = [...generateCandidateOrigins({ origin: schematic.origin, scopes: ['origin'], radius, strategy, step, bisectDepth })];
     }

@@ -4,7 +4,7 @@ import { MAX_SCHEMATIC_ELEVATION } from './placement-options.js';
 import { SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 
 const MAX_VOLUME = 1_000_000;
-const MAX_READS = 250_000;
+const MAX_READS = 32_768;
 const MAX_DURATION_MS = 2_000;
 const MAX_RAISE_ENTITIES = 4_096;
 const PENDING_PILLAR = Symbol('pendingPillar');
@@ -19,7 +19,6 @@ const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
     'lily_of_the_valley',
 ]);
 const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
-const SUPPORT_PROTECTED_NAME = /(?:^|_)(?:chest|trapped_chest|ender_chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure_block|command_block|jigsaw|portal|bed|sign|banner|door|trapdoor|fence_gate|button|lever|pressure_plate|redstone|rail|torch|lantern|campfire|candle|pot|lectern|bell|jukebox|note_block|brewing_stand|anvil|head|skull|piston|observer|repeater|comparator|tripwire|target|crafter|lightning_rod|tnt|cake|crafting_table|enchanting_table|bookshelf|conduit|composter|daylight_detector)(?:_|$)/i;
 
 function siteError(code, message, evidence = null) {
     return Object.assign(new Error(message), { code, ...(evidence ? { evidence } : {}) });
@@ -341,17 +340,18 @@ export function captureSchematicBlockState(bot, block, position) {
         hardness: Number.isFinite(block.hardness) ? block.hardness : null,
         tags: registeredBlockTags(bot, block), registryBlockEntity: definition.blockEntity,
         registryBlockEntityType: definition.blockEntityType, registryInteractive: definition.interactive,
+        registryProtected: definition.protected,
         registryGravity: definition.gravity, registryFalling: definition.falling,
         registryReplaceable: definition.replaceable });
 }
 
 /** Read a world snapshot only through the request context when one is supplied. */
-export async function readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext = null) {
+export async function readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext = null, readCeiling) {
     if (scanContext) {
         if (typeof scanContext.readSnapshot !== 'function' || scanContext.identity == null) {
             throw new TypeError('a valid shared schematic scan context is required');
         }
-        return await scanContext.readSnapshot(Vec3Class, position);
+        return await scanContext.readSnapshot(Vec3Class, position, { readCeiling });
     }
     let block;
     try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
@@ -457,10 +457,33 @@ export function schematicCellSatisfied(snapshot, cell) {
 }
 
 export function isProtectedSiteObstruction(snapshot) {
-    if (snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
+    if (!snapshot || typeof snapshot.name !== 'string' || !snapshot.properties || typeof snapshot.properties !== 'object' ||
+        snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
         PROTECTED_NAME.test(snapshot.name) || /^(?:water|lava|powder_snow|fire|cactus|magma_block)$/.test(snapshot.name)) return true;
     return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
         value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+const PREPARATION_HAZARD_TAG = /(?:hazard|danger|fluid|water|lava|portal|unbreakable|block[_:]?entity|container)/i;
+const PREPARATION_HAZARD_NAME = /(?:^|_)(?:water|lava|bubble_column|fire|soul_fire|portal|end_portal|end_gateway|bedrock|barrier|moving_piston)(?:_|$)|(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|command_block|structure_block|jigsaw|ender_chest|beacon|conduit|decorated_pot)/i;
+const NATURAL_TERRAIN_TAG = /(?:natural|terrain|base_stone|dirt|sand|gravel|snow)/i;
+
+function hasUnsafeFluidState(snapshot) {
+    return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid|lava)/i.test(key) &&
+        value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+/** Shared hard safety boundary for grading/destructive/finder; clearing keeps its vegetation-only classifier. */
+export function isUnsafeSchematicPreparationHazard(snapshot) {
+    if (!snapshot || typeof snapshot.name !== 'string' || !/^[a-z0-9_]+$/.test(snapshot.name) ||
+        !Number.isSafeInteger(snapshot.stateId) || snapshot.stateId < 0 || !snapshot.properties ||
+        typeof snapshot.properties !== 'object' || Array.isArray(snapshot.properties) ||
+        snapshot.attached !== '[null,null,null,null]' || snapshot.diggable !== true ||
+        !['block', 'empty'].includes(snapshot.boundingBox) || !Number.isFinite(snapshot.hardness) ||
+        snapshot.hardness < 0 || !Array.isArray(snapshot.tags) ||
+        snapshot.tags.some((tag) => typeof tag !== 'string')) return true;
+    if (PREPARATION_HAZARD_NAME.test(snapshot.name) || hasUnsafeFluidState(snapshot)) return true;
+    return snapshot.tags.some((tag) => PREPARATION_HAZARD_TAG.test(tag));
 }
 
 /** A target matching the bot's current floor is never an authorized preparation edit. */
@@ -481,6 +504,21 @@ export function assertSchematicEditDoesNotRemoveBotSupport(bot, position) {
         throw siteError('SCHEMATIC_SITE_UNSAFE', `Site-preparation edit would remove the bot support at ${position.x},${position.y},${position.z}`);
     }
     return true;
+}
+
+/** Destructive classification admits only positively classified ordinary blocks outside live bot footing. */
+export function isSafeDestructiveSiteCell(snapshot, { bot, position = snapshot?.position } = {}) {
+    if (isUnsafeSchematicPreparationHazard(snapshot) || isProtectedSiteObstruction(snapshot)) return false;
+    return isSchematicBotSupportPosition(bot, position) === false;
+}
+
+/** Grading additionally requires natural-terrain tags and explicit contextual/support evidence. */
+export function isSafeGradingSiteCell(snapshot, {
+    bot, position = snapshot?.position, naturalContext = false, continuousSupport = false,
+} = {}) {
+    return isSafeDestructiveSiteCell(snapshot, { bot, position }) && snapshot.boundingBox === 'block' &&
+        naturalContext === true && continuousSupport === true &&
+        snapshot.tags.some((tag) => NATURAL_TERRAIN_TAG.test(tag));
 }
 
 /** True only for the small reviewed plant set; this cannot establish natural provenance. */
@@ -568,7 +606,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
             if (!scanContext && reads >= maxWorldReads) {
                 throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
             }
-            const snapshot = await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext);
+            const snapshot = await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext, maxWorldReads);
             if (!scanContext) reads++;
             return snapshot;
         }, check);
@@ -577,7 +615,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
         check();
         if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
         const cell = plan.cells[index];
-        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext);
+        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext, maxWorldReads);
         reads++;
         check();
         if (!schematicCellSatisfied(observed, cell)) {
@@ -618,6 +656,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
 export async function revalidateDelicateSchematicSite(bot, candidate, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
+    ignorePositions = [],
 } = {}) {
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
     if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
@@ -625,6 +664,11 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
         throw new RangeError('site validation budgets may only be reduced from the runtime maximums');
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    if (!Array.isArray(ignorePositions) || ignorePositions.some((position) => !position ||
+        !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis])))) {
+        throw new TypeError('ignored site positions must be exact integer coordinates');
+    }
+    const ignoredPositionKeys = new Set(ignorePositions.map(({ x, y, z }) => `${x},${y},${z}`));
     const site = candidate?.site;
     if (!site?.plan || !site?.attemptIdentity || candidate.dx !== 0 || candidate.dz !== 0 ||
         !Array.isArray(site.snapshots) || site.snapshots.length !== site.plan.cells.length) {
@@ -641,15 +685,17 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
         check();
         if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Fresh delicate site validation exceeded the world-read budget');
         const cell = site.plan.cells[index];
-        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext);
+        const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext, maxWorldReads);
         reads++;
         check();
-        if (!sameBlockState(observed, site.snapshots[index])) {
+        const ignored = schematicAirNames.has(cell.name) &&
+            ignoredPositionKeys.has(`${cell.position.x},${cell.position.y},${cell.position.z}`);
+        if (!ignored && !sameBlockState(observed, site.snapshots[index])) {
             const describeState = (state) => `${state.name}[stateId=${state.stateId},properties=${JSON.stringify(state.properties)}]`;
             throw siteError('SCHEMATIC_SITE_CHANGED',
                 `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}: expected=${describeState(site.snapshots[index])}, observed=${describeState(observed)}`);
         }
-        if (!schematicCellSatisfied(observed, cell) &&
+        if (!ignored && !schematicCellSatisfied(observed, cell) &&
             (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
             throw siteError('SCHEMATIC_SITE_UNSAFE',
                 `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
@@ -689,6 +735,8 @@ export function isSchematicSupportSurface(block, definition = block, { requireSt
     const blockEntity = definition?.registryBlockEntity ?? definition?.blockEntity;
     const blockEntityType = definition?.registryBlockEntityType ?? definition?.blockEntityType;
     const interactive = definition?.registryInteractive ?? definition?.interactive;
+    const protectedBlock = definition?.registryProtected ?? definition?.protected ??
+        block?.registryProtected ?? block?.protected;
     const gravity = definition?.registryGravity ?? definition?.gravity;
     const falling = definition?.registryFalling ?? definition?.falling;
     const replaceable = definition?.registryReplaceable ?? definition?.replaceable;
@@ -701,7 +749,7 @@ export function isSchematicSupportSurface(block, definition = block, { requireSt
         block.boundingBox === 'block' && definition.boundingBox === 'block' && !AIR_NAMES.has(name) &&
         !isLiquidSnapshot({ ...block, name, tags, properties }) && !hasAttachedData && block.entity == null &&
         block.blockEntity == null && block.blockEntityType == null && block.nbt == null && blockEntity == null && blockEntityType == null &&
-        interactive !== true && replaceable !== true && !SUPPORT_PROTECTED_NAME.test(name) &&
+        interactive !== true && protectedBlock !== true && replaceable !== true &&
         !tags.some((tag) => /(?:interactive|block.?entity|portal|container|mechanism|protected)/i.test(tag)) &&
         (!requireStable || (gravity !== true && falling !== true && !blockIsFalling({ gravity, falling }, tags))));
 }
@@ -930,7 +978,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         if (!outside.has(positionKey)) {
             check();
             if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded its world-read budget');
-            outside.set(positionKey, await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext));
+            outside.set(positionKey, await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext, maxWorldReads));
             reads++;
         }
         return outside.get(positionKey);

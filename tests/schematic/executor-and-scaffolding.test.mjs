@@ -14,8 +14,9 @@ import { createSchematicCreativeItemAllocator, createSchematicReachAccessAdapter
     placeSchematicCell, removeTemporarySchematicBlock, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
-import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
-import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
+import { cancelSchematicExecution, describeSchematicRecovery, executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { createSchematicScanContext } from '../../src/agent/library/schematic/planner.js';
+import { evaluateSchematicSite, planDestructiveSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 import { useVersion } from '../../src/utils/mcdata.js';
 
 test('schematic block placement items resolve through active registry-backed mappings', () => {
@@ -591,17 +592,15 @@ test('axis=y vertical chains stack directly on an existing axis=y chain block', 
 });
 
 test('axis=y mid-air placement journals a temporary bottom support, attaches upward, and removes it immediately', async (t) => {
-    const world = new Map([['-1,64,0', 'stone']]);
+    const world = new Map([['0,63,0', 'stone']]);
     const f = await productionBuildFixture(t, world, { botPosition: { x: 2.5, y: 64, z: 0.5 },
-        schematicState: 'oak_log[axis=y]', allowTemporaryRemoval: true });
+        schematicState: 'oak_log[axis=y]', schematicProperties: { axis: 'y' }, schematicWidth: 2,
+        allowTemporaryRemoval: true });
     useVersion(f.bot.version);
     f.bot.entity.isFlying = true;
-    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
-    f.bot.registry.itemsByName.dirt = dirtItem;
-    f.bot.registry.items[dirtItem.id] = dirtItem;
     f.bot.inventory.items = () => [
-        { type: dirtItem.id, count: 1 },
-        { type: f.bot.registry.itemsByName.oak_log.id, count: 1 },
+        { type: f.bot.registry.itemsByName.stone.id, count: 1 },
+        { type: f.bot.registry.itemsByName.oak_log.id, count: 2 },
     ];
     const references = [];
     const placeBlock = f.bot.placeBlock;
@@ -611,19 +610,21 @@ test('axis=y mid-air placement journals a temporary bottom support, attaches upw
     };
 
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
-        pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 1,
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
     }));
 
     assert.match(result, /completed/);
     assert.deepEqual(references.map(({ name, position, face }) => ({ name, position, face })), [
-        { name: 'stone', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
-        { name: 'dirt', position: { x: 0, y: 64, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 1, y: 0, z: 0 } },
+        { name: 'stone', position: { x: 1, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
     ]);
-    assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig'], 'the temporary block is removed immediately after attachment');
-    assert.equal(f.world.get('0,65,0'), 'oak_log');
-    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.deepEqual(f.events, ['place', 'place', 'dig', 'place'], 'the temporary block is removed immediately after attachment');
+    assert.equal(f.world.get('0,64,0'), 'oak_log');
+    assert.equal(f.world.get('1,64,0'), 'oak_log');
+    assert.equal(f.world.get('1,63,0'), 'air');
     assert.deepEqual((await f.memory.read()).record.temporaryBlocks.map(({ position, status }) => ({ position, status })), [
-        { position: { x: 0, y: 64, z: 0 }, status: 'removed' },
+        { position: { x: 1, y: 63, z: 0 }, status: 'removed' },
     ]);
 });
 
@@ -757,20 +758,24 @@ test('clearing obtains fresh per-operation consent and exact-state revalidation 
 });
 
 test('clearing vegetation from an authored-air cell does not place a replacement', async () => {
-    const f = executionFixture({ names: ['air', 'stone'], mode: 'clearing' });
-    f.world.set('0,64,0', f.block('poppy'));
-    f.world.set('1,63,0', f.block('stone'));
-    f.world.set('1,64,0', f.block('stone'));
-    let digs = 0;
-    let placements = 0;
-    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
-        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'clearing', radius: 0, threshold: 2 },
-        requestClearConsent: () => true,
-        digObstruction: ({ position }) => { digs++; f.world.set(pointKey(position), f.block('air')); },
-        placeCell: () => { placements++; } });
-    assert.equal(result.status, 'completed');
-    assert.equal(digs, 1);
-    assert.equal(placements, 0);
+    for (const names of [['air'], ['air', 'stone']]) {
+        const f = executionFixture({ names, mode: 'clearing' });
+        f.world.set('0,64,0', f.block('poppy'));
+        if (names.length > 1) {
+            f.world.set('1,63,0', f.block('stone'));
+            f.world.set('1,64,0', f.block('stone'));
+        }
+        let digs = 0;
+        let placements = 0;
+        const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+            yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'clearing', radius: 0, threshold: 2 },
+            requestClearConsent: () => true,
+            digObstruction: ({ position }) => { digs++; f.world.set(pointKey(position), f.block('air')); },
+            placeCell: () => { placements++; } });
+        assert.equal(result.status, 'completed');
+        assert.equal(digs, 1);
+        assert.equal(placements, 0);
+    }
 });
 
 test('overlapping executions cannot authorize one another', async () => {
@@ -788,6 +793,28 @@ test('overlapping executions cannot authorize one another', async () => {
     { code: 'SCHEMATIC_OPERATION_BUSY' });
     release();
     await assert.rejects(first, { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+});
+
+test('executor reports its operation owner before work so cancellation can invalidate only that journal generation', async () => {
+    const f = executionFixture();
+    let ownedIdentity;
+    const deleted = [];
+    const memory = {
+        beginOperation({ invalidate } = {}) {
+            assert.equal(invalidate, undefined);
+            return ownedIdentity = Object.freeze({ generation: 1 });
+        },
+        isCurrent(identity) { return identity === ownedIdentity; },
+        delete(identity) { deleted.push(identity); return identity === ownedIdentity; },
+        update(identity) { return identity === ownedIdentity; },
+    };
+
+    await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        operationMemory: memory, onOperationStarted: ({ identity }) => { assert.strictEqual(identity, ownedIdentity); },
+        placeCell: ({ cell, position }) => f.world.set(pointKey(position), f.block(cell.name)),
+    });
+    assert.strictEqual(deleted[0], ownedIdentity, 'execution invalidates its own prior continuation record');
 });
 }
 
@@ -1892,7 +1919,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         ? minimalSpongeCells(schematicCells) : minimalSponge(schematicState, schematicWidth));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
-        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass'];
+        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass', 'cocoa', 'jungle_log'];
+    const paletteBlockName = schematicState.split('[', 1)[0].replace(/^minecraft:/, '');
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId,
         states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
@@ -1967,6 +1995,19 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         events,
         setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
 }
+
+test('remembered build option 1 initializes recovery completion state before reconciliation', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const discovery = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0,
+    }));
+    assert.match(discovery, /Option 1: 0, 64, 0/);
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { option: 1 }));
+    assert.match(result, /completed .* at 0,64,0/);
+    assert.equal(f.world.get('0,64,0'), 'stone');
+    assert.deepEqual(f.counts(), { placements: 1, digs: 0 });
+});
 
 test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails closed on missing APIs or cancellation', async (t) => {
     const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 64, z: 0.5 }, onFly: ({ bot, position }) => {
@@ -2407,7 +2448,7 @@ test('creative elevated anchor chain reaches the cell directly below an occupied
     assert.equal(f.world.get('0,144,0'), 'stone', 'the anchor ground support remains intact');
 });
 
-test('creative elevated builds synthesize and clear a temporary scaffold item with empty inventory', async (t) => {
+test('creative elevated builds synthesize a capability-qualified fallback scaffold item with empty inventory', async (t) => {
     const terrain = new Map([['0,146,0', 'stone'], ['0,145,0', 'stone']]);
     const f = await productionBuildFixture(t, terrain, {
         dimensionHeight: 320,
@@ -2418,9 +2459,9 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     });
     f.bot.game.gameMode = 'creative';
     useVersion(f.bot.version);
-    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
-    f.bot.registry.itemsByName.dirt = dirtItem;
-    f.bot.registry.items[dirtItem.id] = dirtItem;
+    const dirtStateId = f.bot.registry.blocksByName.dirt.stateId;
+    delete f.bot.registry.blocksByName.dirt;
+    delete f.bot.registry.blocksByStateId[dirtStateId];
     f.bot.inventory.slots = Array(45).fill(null);
     f.bot.inventory.items = () => f.bot.inventory.slots.slice(36, 45).filter(Boolean)
         .map((item) => ({ ...item, type: item.type ?? item.id, count: item.count ?? 1 }));
@@ -2443,7 +2484,7 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     };
     const equip = f.bot.equip;
     f.bot.equip = (item) => {
-        f.events.push(`equip:${item?.name}`);
+        f.events.push(`equip:${item?.name}:${item?.slot}`);
         return equip(item);
     };
 
@@ -2453,16 +2494,15 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     }));
 
     assert.match(result, /completed/);
-    assert.ok(creativeSlotUpdates.some(({ name }) => name === 'dirt'), 'a temporary dirt item is synthesized in a creative hotbar slot');
-    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot === 44 && name === 'dirt'),
-        'temporary dirt never takes an authored hotbar slot');
+    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot === 44 && name === 'stone'),
+        'the fallback scaffold item is synthesized in the temporary hotbar slot');
     assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot >= 36 && slot <= 43 && name === 'stone'),
         'authored placement material remains in slots 36 through 43');
-    const dirtUpdate = f.events.indexOf('slot-update:44');
-    const dirtEquip = f.events.indexOf('equip:dirt');
+    const scaffoldUpdate = f.events.indexOf('slot-update:44');
+    const scaffoldEquip = f.events.indexOf('equip:stone:44');
     const stoneUpdate = f.events.indexOf('slot-update:36');
-    const stoneEquip = f.events.indexOf('equip:stone');
-    assert.ok(dirtUpdate >= 0 && dirtUpdate < dirtEquip, 'temporary dirt is equipped only after the server slot update');
+    const stoneEquip = f.events.indexOf('equip:stone:36');
+    assert.ok(scaffoldUpdate >= 0 && scaffoldUpdate < scaffoldEquip, 'the fallback is equipped only after the server slot update');
     assert.ok(stoneUpdate >= 0 && stoneUpdate < stoneEquip, 'authored material is equipped only after its server slot update');
     assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
     assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
@@ -2759,13 +2799,14 @@ test('creative multi-block stair builds reserve registry materials without carri
         await t.test(`${initialStairs} carried stair items`, async (subtest) => {
             const terrain = new Map([['0,63,0', 'stone'], ['0,62,0', 'stone']]);
             const equippedItems = [];
+            const creativeEvents = [];
             const f = await productionBuildFixture(subtest, terrain, {
                 dimensionHeight: 320,
                 botPosition: { x: 2.5, y: 64, z: 0.5 },
                 schematicState: 'jungle_stairs',
                 schematicWidth: 25,
                 allowTemporaryRemoval: true,
-                onEquip: ({ bot }) => equippedItems.push(bot.equippedName),
+                onEquip: ({ bot }) => { equippedItems.push(bot.equippedName); creativeEvents.push(`equip:${bot.equippedName}`); },
                 onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
             });
             f.bot.game.gameMode = 'creative';
@@ -2786,7 +2827,10 @@ test('creative multi-block stair builds reserve registry materials without carri
             f.bot.creative.setInventorySlot = (slot, item) => {
                 creativeSlotWrites.push({ slot, name: item?.name ?? null });
                 f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
-                setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
+                setTimeout(() => {
+                    creativeEvents.push(`slot-update:${slot}`);
+                    f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+                }, 5);
                 return Promise.resolve();
             };
             f.bot.creative.clearSlot = (slot) => { f.bot.inventory.slots[slot] = null; return Promise.resolve(); };
@@ -2806,8 +2850,11 @@ test('creative multi-block stair builds reserve registry materials without carri
                 'the ground-to-build chain exceeds one ordinary synthesized stack');
             assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
                 'all access blocks are cleaned after the multi-block build');
-            assert.ok(creativeSlotWrites.some(({ name }) => name === 'dirt'),
-                'creative access synthesizes dirt even when a non-full schematic block is carried');
+            assert.ok(creativeSlotWrites.some(({ slot, name }) => slot === 44 && name === 'dirt'),
+                'creative access synthesizes dirt in the temporary slot even when a non-full schematic block is carried');
+            const dirtUpdate = creativeEvents.indexOf('slot-update:44');
+            assert.ok(dirtUpdate >= 0 && dirtUpdate < creativeEvents.indexOf('equip:dirt'),
+                'dirt is equipped only after the server slot update');
             assert.ok(equippedItems.includes('dirt'), 'temporary scaffold placement equips the full dirt block');
             assert.equal(equippedItems.filter((name) => name === 'dirt').length, record.temporaryBlocks.length,
                 'every journaled scaffold placement uses dirt rather than the carried stair item');
@@ -2983,6 +3030,44 @@ test('placement overlapping or within 0.2 blocks of the target AABB retreats bef
         assert.equal(f.counts().placements, 1);
         assert.equal(f.world.get('0,64,0'), 'stone');
     });
+});
+
+test('overlapping placement requests a forced retreat before placing', async (t) => {
+    const target = { x: 0, y: 64, z: 0 };
+    const standoff = { x: -0.5, y: 64, z: 0.5 };
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]), {
+        botPosition: { x: 0.5, y: 64, z: 0.5 },
+    });
+    const requests = [];
+    const events = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (...args) => {
+        events.push('place');
+        assert.deepEqual(f.bot.entity.position, standoff, 'placement occurs from the safe standoff');
+        return placeBlock(...args);
+    };
+
+    await placeSchematicCell({ bot: f.bot, cell: { name: 'stone', properties: {} }, position: target,
+        Vec3Class: MinecraftVec3, ensureAccess: (request) => {
+            requests.push({ purpose: request.purpose, forceMovement: request.forceMovement });
+            if (request.purpose === 'scaffold-retreat') {
+                assert.equal(request.forceMovement, true);
+                assert.deepEqual(request.position, target);
+                assert.equal(f.counts().placements, 0, 'no placement occurs before retreat');
+                assert.deepEqual(f.bot.entity.position, { x: 0.5, y: 64, z: 0.5 });
+                events.push('retreat');
+                f.bot.entity.position = { ...standoff };
+            }
+            return true;
+        } });
+
+    assert.deepEqual(requests, [
+        { purpose: 'schematic-placement', forceMovement: undefined },
+        { purpose: 'scaffold-retreat', forceMovement: true },
+    ]);
+    assert.deepEqual(events, ['retreat', 'place']);
+    assert.equal(f.counts().placements, 1);
+    assert.equal(f.world.get('0,64,0'), 'stone');
 });
 
 test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {
@@ -3778,6 +3863,83 @@ for (const [description, state] of [
     });
 }
 
+test('creative anchor chain flies to a safe standoff before stepping into the hovering bot cell', async (t) => {
+    const world = groundedColumn(37, 16, 149);
+    const flights = [];
+    const placed = [];
+    const f = await productionBuildFixture(t, world, {
+        dimensionHeight: 320,
+        botPosition: { x: 40.5, y: 151, z: 16.5 },
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        },
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
+        dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 320 } } };
+    f.bot.game = { dimension: 'overworld', gameMode: 'creative', minY: 0, height: 320 };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 128 }];
+    const target = { x: 37, y: 159, z: 16 };
+    const policy = { bounds: { min: { x: 33, y: 145, z: 12 }, maxExclusive: { x: 43, y: 164, z: 21 } },
+        footprint: [{ name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {}, position: target }] };
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+
+    assert.equal(await access({ position: target, purpose: 'placement-reference', reviewedSpatialPolicy: policy,
+        temporaryBlockLimit: 128, placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+            validateGroundSupport();
+            if (placed.length === 0) f.bot.entity.position = { x: 37.5, y: 151, z: 16.5 };
+            if (position.x === 37 && position.y === 151 && position.z === 16) {
+                assert.ok(flights.length > 0, 'creative flight moves the bot before placing the occupied cell');
+                const feet = f.bot.entity.position;
+                assert.equal(Math.floor(feet.x) === 37 && Math.floor(feet.z) === 16 &&
+                    (Math.floor(feet.y) === 151 || Math.floor(feet.y + 1) === 151), false,
+                'the bot body no longer overlaps the next anchor step');
+            }
+            placed.push({ ...position });
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        } }), true);
+    assert.ok(placed.some((position) => `${position.x},${position.y},${position.z}` === '37,151,16'));
+    assert.ok(flights.length > 0);
+});
+
+test('cocoa facing north prefers the south jungle-log side support over vertical support', async (t) => {
+    const f = await productionBuildFixture(t, new Map([
+        ['0,63,0', 'stone'], ['0,64,1', 'jungle_log'],
+    ]), { schematicState: 'cocoa[facing=north,age=0]' });
+    useVersion(f.bot.version);
+    const cocoa = f.bot.registry.blocksByName.cocoa;
+    cocoa.states = minecraftData(f.bot.version).blocksByName.cocoa.states;
+    cocoa.schematicStates = [{ stateId: cocoa.stateId, properties: { facing: 'north', age: '0' } }];
+    const blockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = blockAt(position);
+        if (block.name !== 'cocoa') return block;
+        return { ...block, properties: { facing: 'north', age: '0' },
+            getProperties: () => ({ facing: 'north', age: '0' }) };
+    };
+    const cocoaBeans = minecraftData(f.bot.version).itemsByName.cocoa_beans;
+    f.bot.registry.itemsByName.cocoa_beans = cocoaBeans;
+    f.bot.registry.items[cocoaBeans.id] = cocoaBeans;
+    const references = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (support, face) => {
+        references.push({ name: support.name, face: { x: face.x, y: face.y, z: face.z } });
+        const itemName = f.bot.equippedName;
+        if (itemName === 'cocoa_beans') f.bot.equippedName = 'cocoa';
+        try { return placeBlock(support, face); } finally { f.bot.equippedName = itemName; }
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(references[0], { name: 'jungle_log', face: { x: 0, y: 0, z: -1 } });
+    assert.equal(f.world.get('0,64,0'), 'cocoa');
+});
+
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
     const world = new Map([['0,64,0', 'stone']]);
     for (let y = 65; y <= 156; y++) world.set(`0,${y},0`, 'water');
@@ -4409,3 +4571,185 @@ test('ground connection is rechecked immediately before a journaled anchor edit'
     assert.match(result, /changed support|ground-connected scaffold support changed or is unavailable/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
 });
+
+// Destructive execution uses an isolated world and edit log.
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const names = ['air', 'cave_air', 'stone', 'dirt', 'chest', 'bedrock'];
+const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
+    name, stateId, boundingBox: ['air', 'cave_air'].includes(name) ? 'empty' : 'block',
+}]));
+const registry = { blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+
+function block(name) {
+    const definition = definitions[name];
+    if (!definition) return null;
+    return { name, stateId: definition.stateId, diggable: true, hardness: name === 'bedrock' ? -1 : 1,
+        boundingBox: definition.boundingBox, getProperties: () => ({}) };
+}
+
+function fixture(cells, { initial = [], mode = 'destructive' } = {}) {
+    const world = new Map(initial.map(([position, name]) => [key(position), block(name)]));
+    const bot = new EventEmitter();
+    bot.world = {};
+    bot.game = { dimension: 'overworld' };
+    bot._client = new EventEmitter();
+    bot.entity = { position: { x: 10.5, y: 64, z: 10.5 } };
+    bot.version = '1.21.6';
+    bot.registry = registry;
+    bot.health = 20;
+    bot.interrupt_code = false;
+    bot.pathfinder = { setGoal() {} };
+    bot.stopDigging = () => {};
+    const reads = [];
+    bot.blockAt = (position) => {
+        reads.push(key(position));
+        return world.get(key(position)) ?? block('air');
+    };
+    world.set('10,63,10', block('stone'));
+    const schematic = { version: bot.version, origin: { x: 0, y: 64, z: 0 }, size: { x: cells.length, y: 1, z: 1 },
+        cells: cells.map((name, index) => ({ index, position: { x: index, y: 64, z: 0 }, name,
+            stateId: definitions[name].stateId, properties: {} })) };
+    const edits = [];
+    const toolChecks = [];
+    const common = {
+        Vec3Class: Vec3, config: {}, placementOptions: { mode }, now: () => 0, yieldControl: async () => {},
+        destructiveIntent: true,
+        validateDigTool: ({ block: target, position }) => { toolChecks.push(key(position)); return target?.diggable === true; },
+        digObstruction: ({ position }) => { edits.push(['dig', key(position)]); world.set(key(position), block('air')); },
+        placeCell: ({ cell, position }) => { edits.push(['place', key(position)]); world.set(key(position), block(cell.name)); },
+        cleanup: () => {},
+    };
+    return { bot, schematic, world, reads, edits, toolChecks, common };
+}
+
+test('extracted destructive preflight uses the scan context and stays read-only', async () => {
+    const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await planDestructiveSchematicSite(f.bot, f.schematic,
+        { Vec3Class: Vec3, scanContext });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(scanContext.stats.reads, f.reads.length);
+    assert.ok(f.reads.includes('0,65,0'), 'the non-blueprint top boundary must be checked');
+    assert.ok(f.reads.includes('10,63,10'), 'live footing must be checked');
+    assert.deepEqual(f.edits, []);
+    assert.deepEqual(f.toolChecks, []);
+});
+
+test('destructive rebuild preflights and clears the complete box, including matching solids and authored air', async () => {
+    const f = fixture(['dirt', 'air', 'dirt'], { initial: [
+        [{ x: 0, y: 64, z: 0 }, 'dirt'],
+        [{ x: 1, y: 64, z: 0 }, 'dirt'],
+        [{ x: 2, y: 64, z: 0 }, 'dirt'],
+        [{ x: -1, y: 64, z: 0 }, 'chest'],
+    ] });
+    const result = await executeSchematic(f.bot, f.schematic, f.common);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.mode, 'destructive');
+    assert.deepEqual(f.edits, [
+        ['dig', '2,64,0'], ['dig', '1,64,0'], ['dig', '0,64,0'],
+        ['place', '0,64,0'], ['place', '2,64,0'],
+    ]);
+    assert.deepEqual(f.toolChecks, ['0,64,0', '1,64,0', '2,64,0', '2,64,0', '1,64,0', '0,64,0']);
+    assert.deepEqual(f.schematic.cells.map(({ name }, index) => f.world.get(`${index},64,0`).name), ['dirt', 'air', 'dirt']);
+    assert.equal(f.world.get('-1,64,0').name, 'chest');
+    assert.ok(f.edits.every(([, position]) => ['0,64,0', '1,64,0', '2,64,0'].includes(position)));
+    assert.deepEqual(result.editSummary, { completed: 5, uncertain: 0 });
+});
+
+test('a destructive mode from settings requires consent unless destructive intent is explicitly true', async (t) => {
+    for (const intent of ['omitted', false]) {
+        await t.test(`destructiveIntent ${intent}`, async () => {
+            const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+            let prompts = 0;
+            const options = { ...f.common, config: { schematic_placement_mode: 'destructive' }, placementOptions: {},
+                requestDestructiveConsent: () => { prompts++; return false; } };
+            if (intent === 'omitted') delete options.destructiveIntent;
+            else options.destructiveIntent = false;
+
+            await assert.rejects(executeSchematic(f.bot, f.schematic, options), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+            assert.equal(prompts, 1);
+            assert.deepEqual(f.edits, []);
+        });
+    }
+});
+
+test('a hazard at the last cell rejects the whole volume before consent, tools, or mutation', async () => {
+    const f = fixture(['stone', 'stone'], { initial: [[{ x: 1, y: 64, z: 0 }, 'chest']] });
+    let prompts = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, destructiveIntent: false,
+        requestDestructiveConsent: () => { prompts++; return true; },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(prompts, 0);
+    assert.deepEqual(f.edits, []);
+    assert.deepEqual(f.toolChecks, []);
+});
+
+test('missing harvest tools fail before mutation and vegetation clearing intent is not destructive consent', async () => {
+    const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, clearSite: true,
+        validateDigTool: () => false,
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.edits, []);
+
+    let prompts = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, clearSite: true, destructiveIntent: false,
+        requestDestructiveConsent: () => { prompts++; return false; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(prompts, 1);
+    assert.deepEqual(f.edits, []);
+});
+
+test('stale target, unsafe live footing, and outside top-boundary state stop edits', async (t) => {
+    await t.test('target changed after preflight', async () => {
+        const f = fixture(['stone', 'stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+        let changed = false;
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+            onSiteSelected: () => { f.world.set('0,64,0', block('stone')); changed = true; },
+        }), { code: 'SCHEMATIC_SITE_CHANGED' });
+        assert.equal(changed, true);
+        assert.deepEqual(f.edits, []);
+    });
+    await t.test('footing changed before first edit', async () => {
+        const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+            onSiteSelected: () => { f.world.set('10,63,10', block('air')); },
+        }), { code: 'SCHEMATIC_SITE_CHANGED' });
+        assert.deepEqual(f.edits, []);
+    });
+    await t.test('occupied outside top boundary', async () => {
+        const f = fixture(['stone'], { initial: [
+            [{ x: 0, y: 64, z: 0 }, 'dirt'], [{ x: 0, y: 65, z: 0 }, 'stone'],
+        ] });
+        await assert.rejects(executeSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
+        assert.deepEqual(f.edits, []);
+    });
+});
+
+test('cancellation or world replacement during consent grants no edit authority', async () => {
+    const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, destructiveIntent: false,
+        requestDestructiveConsent: () => true,
+        isDestructiveConsentCurrent: () => { f.bot.world = {}; return false; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.deepEqual(f.edits, []);
+});
+
+test('a dispatched edit with an unverified postcondition remains uncertain and halts reconstruction', async () => {
+    const f = fixture(['stone'], { initial: [[{ x: 0, y: 64, z: 0 }, 'dirt']] });
+    let handle;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        cleanup: ({ recovery }) => { handle = recovery; },
+        digObstruction: () => { f.edits.push(['dig', '0,64,0']); },
+    }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
+    assert.deepEqual(f.edits, [['dig', '0,64,0']]);
+    assert.equal(describeSchematicRecovery(handle).journal[0].outcome, 'uncertain');
+    assert.equal(describeSchematicRecovery(handle).journal[0].kind, 'dig');
+});
+}
