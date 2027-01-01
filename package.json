@@ -46,6 +46,7 @@
         "test:schematic": "node --test --test-reporter=dot tests/schematic/*.test.mjs",
         "test:ownership": "node --test --test-reporter=dot tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs tests/ownership.test.mjs",
         "test:agent": "node tests/agent/run.js",
+        "test:agent:schematic": "node tests/agent/schematic.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",
         "challenge": "node tests/challenges/courses/run.js",
         "reinstall": "npm run clean:modules && npm install",

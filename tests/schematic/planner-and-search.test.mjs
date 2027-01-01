@@ -2035,6 +2035,32 @@ test('the evaluator boundary exposes all executable policies and rejects unknown
     assert.deepEqual(f.reads, []);
 });
 
+test('reported coordinate fails closed for unloaded and invalid registry reads without mutations', async () => {
+    const position = { x: -72, y: 168, z: 86 };
+    for (const observation of [null, { ...block('air'), stateId: 99999 }]) {
+        const f = fixture();
+        f.bot.registry = { ...registry, dimensionsByName: { overworld: { name: 'overworld', minY: -64, height: 384 } } };
+        f.schematic.origin = position;
+        f.schematic.cells[0].position = position;
+        f.bot.blockAt = (point) => { f.reads.push(key(point)); return observation; };
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, f.options), (error) => {
+            assert.equal(error.code, 'SCHEMATIC_SITE_UNSAFE');
+            assert.equal(error.message, 'Unknown or unloaded block state at -72,168,86');
+            assert.equal(error.evidence.reason, 'unavailable');
+            return true;
+        });
+        assert.deepEqual(f.reads, ['-72,168,86']);
+        assert.equal(f.writes(), 0);
+    }
+    const loaded = fixture();
+    loaded.bot.registry = { ...registry, dimensionsByName: { overworld: { name: 'overworld', minY: -64, height: 384 } } };
+    loaded.schematic.origin = position;
+    loaded.schematic.cells[0].position = position;
+    loaded.bot.blockAt = (point) => point.y < position.y ? block('stone') : block('air');
+    await evaluateSchematicSite(loaded.bot, loaded.schematic, loaded.options);
+    assert.equal(loaded.writes(), 0);
+});
+
 test('delicate remains fixed-origin, rejects protected mismatches, and proves placement support', async () => {
     const protectedSite = fixture({ world: new Map([['0,64,0', block('chest')]]) });
     await assert.rejects(evaluateSchematicSite(protectedSite.bot, protectedSite.schematic, protectedSite.options),

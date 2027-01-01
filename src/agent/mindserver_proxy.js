@@ -1,7 +1,6 @@
 import { io } from 'socket.io-client';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
-import { getCommandSpec, buildCommand } from './commands/index.js';
 
 // agent's individual connection to the mindserver
 // always connect to localhost
@@ -84,8 +83,20 @@ class MindServerProxy {
             }
         });
 
-        this.socket.on('get-commands', (callback) => {
-            callback(getCommandSpec());
+        this.socket.on('get-commands', async (callback) => {
+            let commands;
+            try {
+                const { getCommandSpec } = await import('./commands/index.js');
+                commands = getCommandSpec();
+            } catch (error) {
+                console.error('Error getting command specs:', error);
+                commands = [];
+            }
+            try {
+                callback?.(commands);
+            } catch (error) {
+                console.error('Error sending command specs:', error);
+            }
         });
 
         // what the model is shown of the conversation right now: the turns still in context, and the memory the older ones were summarized into
@@ -155,6 +166,7 @@ class MindServerProxy {
 
     /** Keeps the MindServer's named-command route separate from conversational message parsing. */
     async runNamedCommand(from, command) {
+        const { buildCommand } = await import('./commands/index.js');
         const built = buildCommand(command?.name, command?.params);
         const result = await this.agent.runUserCommand(from, built, null, { channel: 'web', direct: true });
         return { result: result ?? null, error: built.error ?? null };

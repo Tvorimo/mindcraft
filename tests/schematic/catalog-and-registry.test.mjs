@@ -1,5 +1,7 @@
 // Tests configuration, catalogs, registries, NBT, schematic formats, and transforms.
 
+await import('../agent/schematic-evidence.test.mjs');
+
 // Original source: config.test.mjs; local scope preserves suite-level fixture isolation.
 await (async () => {
     const test = (await import('node:test')).default;
@@ -7,9 +9,395 @@ await (async () => {
     const fs = (await import('node:fs/promises')).default;
     const os = (await import('node:os')).default;
     const path = (await import('node:path')).default;
+    const { EventEmitter } = await import('node:events');
+    const { spawnSync } = await import('node:child_process');
+    const runtimeSettings = (await import('../../settings.js')).default;
+    const agentSettingsModule = await import('../../src/agent/settings.js');
+    const agentSettings = agentSettingsModule.default;
+    const { setSettings } = agentSettingsModule;
     const { DEFAULT_SCHEMATICS_DIR, RUNTIME_ROOT, resolveSchematicsDirectory } = await import('../../src/agent/library/schematic/config.js');
     const { discoverSchematics } = await import('../../src/agent/library/schematic/catalog.js');
     const { createActiveRegistryAdapter, requireExactJavaRelease } = await import('../../src/agent/library/schematic/registry.js');
+    const { parseSchematicHarnessArgs, parseRconConfig, parseInclusiveBounds, isWithinInclusiveBounds,
+        runAllowlistedRconCommand, inclusiveFillChunks, preflightSchematicHarnessOptions,
+        attestOwnEntityNonOperator, prepareOwnEntityAttestation, initializeSchematicHarnessBot,
+        waitForSchematicEvaluationChunks, runHarness, createHarnessStatus,
+        MAX_RCON_FILL_VOLUME, MAX_RCON_CLEANUP_VOLUME } =
+        await import('../agent/schematic.js');
+    const Vec3 = (await import('vec3')).Vec3;
+
+    test('schematic agent CLI parsing is import-safe and requires an exact pack/name selector', () => {
+        assert.throws(() => parseSchematicHarnessArgs([]), /--pack and --name are required/);
+        const options = parseSchematicHarnessArgs(['--pack', 'pack-a', '--name', 'build-a']);
+        assert.equal(options.username, 'ProbeBuilder');
+        assert.equal(options.orientation, 'north');
+        assert.equal(options.elevation, 0);
+        assert.equal(options.mode, 'delicate');
+        assert.deepEqual(parseRconConfig({ MC_RCON_PASSWORD: 'test' }), {
+            host: 'host.docker.internal', port: 25_575, password: 'test',
+        });
+        assert.deepEqual(parseSchematicHarnessArgs(['--help']).help, true);
+        assert.throws(() => parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--teleport', '1,2,3'], {}),
+            /MC_RCON|RCON/);
+        assert.throws(() => parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--rcon-cleanup',
+            '--bounds', '0,0,0:1,1,1'], {}), /MC_RCON|RCON/);
+        assert.deepEqual(parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--teleport', '1,2,3'],
+            { MC_RCON_HOST: 'example', MC_RCON_PORT: '25575', MC_RCON_PASSWORD: 'test' }).teleport, { x: 1, y: 2, z: 3 });
+        assert.deepEqual(parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--bounds',
+            '-114,156,40:-14,256,140'], {}).bounds, {
+            min: { x: -114, y: 156, z: 40 }, max: { x: -14, y: 256, z: 140 },
+        });
+        assert.throws(() => parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--mode', 'unsafe']), /--mode/);
+        assert.throws(() => parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--rcon-cleanup']), /requires explicit --bounds/);
+        assert.throws(() => parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--rcon-cleanup',
+            '--bounds', '0,0,0:101,101,101'], {}), /cleanup volume/);
+        const cleanupOptions = parseSchematicHarnessArgs(['--pack', 'p', '--name', 'n', '--rcon-cleanup',
+            '--bounds', '-114,156,40:-14,256,140'],
+        { MC_RCON_PASSWORD: 'test' });
+        assert.equal(preflightSchematicHarnessOptions(cleanupOptions), cleanupOptions);
+        assert.equal(cleanupOptions.rconCleanup, true);
+        assert.deepEqual(parseRconConfig({ MC_RCON_HOST: 'example.test', MC_RCON_PORT: '12345', MC_RCON_PASSWORD: 'test' }), {
+            host: 'example.test', port: 12345, password: 'test',
+        });
+        for (const env of [
+            { MC_RCON_HOST: '', MC_RCON_PASSWORD: 'secret' },
+            { MC_RCON_HOST: ' example.test ', MC_RCON_PASSWORD: 'secret' },
+            ...['', '0', '65536', 'invalid'].map((MC_RCON_PORT) => ({ MC_RCON_PORT, MC_RCON_PASSWORD: 'secret' })),
+        ]) {
+            assert.throws(() => parseRconConfig(env), (error) => {
+                assert.match(error.message, /valid RCON host\/port settings/);
+                assert.equal(error.message.includes(env.MC_RCON_PASSWORD), false);
+                return true;
+            });
+        }
+        const help = spawnSync(process.execPath, ['tests/agent/schematic.js', '--help'], { encoding: 'utf8', timeout: 5000 });
+        assert.equal(help.status, 0, help.stderr);
+        assert.match(help.stdout, /--bounds minX,minY,minZ:maxX,maxY,maxZ/);
+        assert.match(help.stdout, /--host <host>/);
+        assert.match(help.stdout, /--port <port>/);
+    });
+
+    test('schematic harness waits for bounded transformed footprint columns before evaluation', async () => {
+        const botSocket = new EventEmitter();
+        const loadedColumns = new Set();
+        const requested = [];
+        const world = new EventEmitter();
+        world.getColumnAt = (position) => {
+            const key = `${Math.floor(position.x / 16)},${Math.floor(position.z / 16)}`;
+            requested.push(key);
+            return loadedColumns.has(key) ? {} : null;
+        };
+        const bot = { entity: { position: { x: 15, y: 64, z: 15 } }, version: '1.21.6', game: { dimension: 'overworld' },
+            world, _client: { socket: botSocket, end: () => botSocket.emit('close') }, quit: () => {} };
+        const options = { username: 'ProbeBuilder', host: 'localhost', port: 25565, origin: { x: 15, y: 64, z: 15 },
+            bounds: parseInclusiveBounds('0,0,0:31,255,31'), pack: 'pack', name: 'name', orientation: 'north',
+            elevation: 0, mode: 'delicate', rconCleanup: false };
+        let evaluations = 0;
+        const dependencies = { initializeBot: () => bot,
+            prepareAttestation: () => ({ attest: async () => {}, close: () => {} }), waitForSpawn: async () => {},
+            loadSchematic: () => ({ schematic: { origin: options.origin, size: { x: 1, y: 1, z: 1 } } }),
+            evaluateSite: () => { evaluations++; throw new Error('evaluation reached'); }, closeTimeoutMs: 5, chunkWaitTimeoutMs: 100 };
+        const run = runHarness(options, createHarnessStatus(), dependencies);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(evaluations, 0);
+        assert.deepEqual([...new Set(requested)], ['0,0', '0,1', '1,0', '1,1']);
+        for (const key of ['0,0', '1,0', '0,1']) {
+            const [chunkX, chunkZ] = key.split(',').map(Number);
+            loadedColumns.add(key);
+            world.emit('chunkColumnLoad', new Vec3(chunkX * 16, 0, chunkZ * 16));
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(evaluations, 0);
+        loadedColumns.add('1,1');
+        world.emit('chunkColumnLoad', new Vec3(16, 0, 16));
+        await assert.rejects(run, /evaluation reached/);
+        assert.equal(evaluations, 1);
+        assert.equal(world.listenerCount('chunkColumnLoad'), 0);
+    });
+
+    test('chunk readiness catches load events during recheck and after an unloaded recheck', async () => {
+        const duringCheck = new EventEmitter();
+        let hasDuringColumn = false;
+        duringCheck.getColumnAt = (position) => {
+            if (!hasDuringColumn) {
+                hasDuringColumn = true;
+                duringCheck.emit('chunkColumnLoad', new Vec3(0, 0, 0));
+            }
+            return hasDuringColumn ? {} : null;
+        };
+        await waitForSchematicEvaluationChunks({ world: duringCheck }, { origin: { x: 0, y: 0, z: 0 },
+            size: { x: 1, y: 1, z: 1 } }, { mode: 'clearing', timeoutMs: 50 });
+        assert.equal(duringCheck.listenerCount('chunkColumnLoad'), 0);
+
+        const afterCheck = new EventEmitter();
+        let loaded = false;
+        afterCheck.getColumnAt = () => loaded ? {} : null;
+        const waiting = waitForSchematicEvaluationChunks({ world: afterCheck }, { origin: { x: 0, y: 0, z: 0 },
+            size: { x: 1, y: 1, z: 1 } }, { mode: 'clearing', timeoutMs: 50 });
+        await new Promise((resolve) => setImmediate(resolve));
+        loaded = true;
+        afterCheck.emit('chunkColumnLoad', new Vec3(0, 0, 0));
+        await waiting;
+        assert.equal(afterCheck.listenerCount('chunkColumnLoad'), 0);
+    });
+
+    test('chunk readiness times out and removes its listener when a required column stays unloaded', async () => {
+        const world = new EventEmitter();
+        world.getColumnAt = () => null;
+        await assert.rejects(waitForSchematicEvaluationChunks({ world }, { origin: { x: 0, y: 0, z: 0 },
+            size: { x: 1, y: 1, z: 1 } }, { mode: 'clearing', timeoutMs: 10 }), /timed out waiting for 1/);
+        assert.equal(world.listenerCount('chunkColumnLoad'), 0);
+    });
+
+    test('schematic server and RCON hosts accept DNS and IP literals and reject malformed values', () => {
+        const args = ['--pack', 'pack-a', '--name', 'build-a'];
+        const previousAgentSettings = { ...agentSettings };
+        const previousRuntimeSettings = { ...runtimeSettings };
+        for (const host of ['localhost', 'host.docker.internal', 'mc-1.Example.com.', '123.example', '127.0.0.1',
+            '255.255.255.255', '::1', '2001:db8::1', `${'a'.repeat(63)}.example`]) {
+            assert.equal(parseSchematicHarnessArgs([...args, '--host', host], {}).host, host);
+            assert.equal(parseRconConfig({ MC_RCON_HOST: host, MC_RCON_PASSWORD: 'secret' }).host, host);
+        }
+        for (const host of ['', ' ', '\t\n', ' host', 'host ', 'host name', 'host\tname', 'host\0name', 'host\u0085name',
+            'host\n.example', 'host/name', 'host\\name', '.example', 'example..com', '-host', 'host-', 'bad_.example',
+            `${'a'.repeat(64)}.example`, `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}`,
+            '256.1.1.1', '1.2.3.999', '01.2.3.4', '127.1', '1.2.3', '1.2.3.4.5',
+            'host:25565', '[::1]', '2001:db8:::1']) {
+            assert.throws(() => parseSchematicHarnessArgs([...args, '--host', host], { MC_RCON_PASSWORD: 'secret' }),
+                (error) => {
+                    assert.match(error.message, /--host/);
+                    assert.equal(error.message.includes('secret'), false);
+                    return true;
+                }, `host ${JSON.stringify(host)} should be rejected`);
+            assert.throws(() => parseRconConfig({ MC_RCON_HOST: host, MC_RCON_PASSWORD: 'secret' }),
+                (error) => {
+                    assert.match(error.message, /RCON/);
+                    assert.equal(error.message.includes('secret'), false);
+                    return true;
+                }, `RCON host ${JSON.stringify(host)} should be rejected`);
+            assert.throws(() => parseSchematicHarnessArgs([...args, '--teleport', '1,2,3'],
+                { MC_RCON_HOST: host, MC_RCON_PASSWORD: 'secret' }), /RCON/);
+        }
+        assert.throws(() => parseRconConfig({ MC_RCON_HOST: 42, MC_RCON_PASSWORD: 'secret' }), /RCON/);
+        assert.deepEqual(agentSettings, previousAgentSettings);
+        assert.deepEqual(runtimeSettings, previousRuntimeSettings);
+    });
+
+    test('schematic server defaults and explicit targets reach bot initialization without connecting', () => {
+        const previousAgentSettings = { ...agentSettings };
+        try {
+            setSettings({ host: 'previous.example', port: 1234, marker: 'unchanged' });
+            const expectedSettings = { ...agentSettings };
+            const cases = [
+                { args: [], host: runtimeSettings.host, port: runtimeSettings.port },
+                { args: ['--host', 'host.docker.internal', '--port', '25565'], host: 'host.docker.internal', port: 25565 },
+                { args: ['--host', '127.0.0.1'], host: '127.0.0.1', port: runtimeSettings.port },
+                { args: ['--host', '::1'], host: '::1', port: runtimeSettings.port },
+            ];
+            for (const { args, host, port } of cases) {
+                const options = parseSchematicHarnessArgs(['--pack', 'pack-a', '--name', 'build-a', ...args]);
+                assert.equal(options.host, host);
+                assert.equal(options.port, port);
+                const bot = initializeSchematicHarnessBot(options, (username) => {
+                    assert.equal(username, options.username);
+                    assert.equal(agentSettings.host, host);
+                    assert.equal(agentSettings.port, port);
+                    return { host: agentSettings.host, port: agentSettings.port };
+                });
+                assert.deepEqual(bot, { host, port });
+                assert.deepEqual(agentSettings, expectedSettings);
+            }
+            const failure = new Error('initialization failed');
+            assert.throws(() => initializeSchematicHarnessBot({ username: 'ProbeBuilder', host: 'other.example', port: 5555 }, () => {
+                assert.equal(agentSettings.host, 'other.example');
+                assert.equal(agentSettings.port, 5555);
+                throw failure;
+            }), (error) => error === failure);
+            assert.deepEqual(agentSettings, expectedSettings);
+            setSettings({ marker: 'host and port absent' });
+            initializeSchematicHarnessBot({ username: 'ProbeBuilder', host: 'example.test', port: 25565 }, () => ({}));
+            assert.deepEqual(agentSettings, { marker: 'host and port absent' });
+            assert.throws(() => initializeSchematicHarnessBot({ username: 'ProbeBuilder', host: 'example.test', port: 25565 }, () => {
+                throw failure;
+            }), (error) => error === failure);
+            assert.deepEqual(agentSettings, { marker: 'host and port absent' });
+        } finally {
+            setSettings(previousAgentSettings);
+        }
+    });
+
+    test('real bot initialization forwards selected options without a socket or settings leakage', () => {
+        const script = `
+            import assert from 'node:assert/strict';
+            import { EventEmitter } from 'node:events';
+            import { registerHooks } from 'node:module';
+            globalThis.fakeCreateBot = (options) => {
+                const bot = new EventEmitter();
+                bot.options = { ...options };
+                bot._client = new EventEmitter();
+                bot._client.write = () => {};
+                bot.loadPlugin = () => {};
+                return bot;
+            };
+            registerHooks({ resolve(specifier, context, next) {
+                if (specifier === 'mineflayer' && context.parentURL?.endsWith('/src/utils/mcdata.js')) {
+                    return { url: 'data:text/javascript,export const createBot = globalThis.fakeCreateBot', shortCircuit: true };
+                }
+                return next(specifier, context);
+            } });
+            const { default: settings, setSettings } = await import('./src/agent/settings.js');
+            const { initializeSchematicHarnessBot } = await import('./tests/agent/schematic.js');
+            setSettings({ host: 'previous.example', port: 1234, auth: 'offline' });
+            const before = { ...settings };
+            const bot = initializeSchematicHarnessBot({ username: 'ProbeBuilder', host: '::1', port: 25566 });
+            assert.deepEqual(settings, before);
+            assert.equal(bot.options.username, 'ProbeBuilder');
+            assert.equal(bot.options.host, '::1');
+            assert.equal(bot.options.port, 25566);
+            assert.equal(bot.options.auth, 'offline');
+        `;
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+            { cwd: process.cwd(), encoding: 'utf8', timeout: 5000 });
+        assert.equal(result.status, 0, result.stderr);
+    });
+
+    test('inclusive harness bounds include their maximum corner and reject out-of-range targets', () => {
+        const bounds = parseInclusiveBounds('-2,4,8:3,9,12');
+        assert.equal(isWithinInclusiveBounds({ x: -2, y: 4, z: 8 }, bounds), true);
+        assert.equal(isWithinInclusiveBounds({ x: 3, y: 9, z: 12 }, bounds), true);
+        assert.equal(isWithinInclusiveBounds({ x: 4, y: 9, z: 12 }, bounds), false);
+        assert.deepEqual(parseInclusiveBounds('-30000000,-30000000,-30000000:30000000,30000000,30000000'), {
+            min: { x: -30000000, y: -30000000, z: -30000000 },
+            max: { x: 30000000, y: 30000000, z: 30000000 },
+        });
+        assert.deepEqual(parseInclusiveBounds('1,1,1:1,1,1').min, { x: 1, y: 1, z: 1 });
+        for (const value of ['0,0,0:-1,1,1', '0,0,0:1,-1,1', '0,0,0:1,1,-1']) {
+            assert.throws(() => parseInclusiveBounds(value), /minimums/);
+        }
+        for (const value of [undefined, '', '0,0,0,1,1,1', '0,0:0,1,1', '0,0,0:1,1',
+            '0,0,0:1,1,1:2,2,2', '0,0,0::1,1,1']) {
+            assert.throws(() => parseInclusiveBounds(value), /--bounds must be/);
+        }
+        for (const value of ['0,,0:1,1,1', '0,0,0:1.0,1,1', '0,0,0:1, 1,1', '0,0,0:+1,1,1']) {
+            assert.throws(() => parseInclusiveBounds(value), /must be an integer/);
+        }
+        for (const value of ['-30000001,0,0:1,1,1', '0,0,0:30000001,1,1', '0,0,0:9007199254740992,1,1']) {
+            assert.throws(() => parseInclusiveBounds(value), /outside the supported coordinate range/);
+        }
+    });
+
+    test('own-entity operator attestation accepts only non-op evidence and fails closed', () => {
+        const packet = (entityId, entityStatus) => ({ entityId, entityStatus });
+        const own = { entityId: 7, packets: [packet(7, 24)] };
+        assert.equal(attestOwnEntityNonOperator(own), 'own-entity status 24');
+        assert.equal(attestOwnEntityNonOperator({ ...own, packets: [packet(8, 28), packet(7, 24)] }), 'own-entity status 24');
+        for (const status of [25, 26, 27, 28]) {
+            assert.throws(() => attestOwnEntityNonOperator({ ...own, packets: [packet(7, 24), packet(7, status)] }), /operator permission/);
+        }
+        for (const packets of [[packet(8, 24)], [packet(7, 22)], [packet(7, 23)], [packet(7, 29)]]) {
+            assert.throws(() => attestOwnEntityNonOperator({ entityId: 7, packets }), /could not be established/);
+        }
+        assert.throws(() => attestOwnEntityNonOperator({ packets: [packet(7, 24)] }), /could not be established/);
+        assert.throws(() => attestOwnEntityNonOperator({ declaredCommands: ['help', 'say'] }), /could not be established/);
+        assert.throws(() => attestOwnEntityNonOperator({ declaredCommands: ['custom-command'] }), /could not be established/);
+        assert.throws(() => attestOwnEntityNonOperator({ declaredCommands: ['help', 'minecraft:op'] }), /operator-only/);
+        assert.throws(() => attestOwnEntityNonOperator({ ...own, declaredCommands: ['help', 'op'] }), /operator-only/);
+        assert.throws(() => attestOwnEntityNonOperator(), /could not be established/);
+    });
+
+    test('attestation captures own packets before entity initialization and removes listeners', async () => {
+        const client = new EventEmitter();
+        const bot = { _client: client };
+        const attestation = prepareOwnEntityAttestation(bot, 20);
+        client.emit('entity_status', { entityId: 8, entityStatus: 24 });
+        client.emit('entity_status', { entityId: 7, entityStatus: 24 });
+        bot.entity = { id: 7 };
+        assert.equal(await attestation.attest(), 'own-entity status 24');
+        assert.equal(client.listenerCount('entity_status'), 0);
+        assert.equal(client.listenerCount('declare_commands'), 0);
+
+        const rejected = prepareOwnEntityAttestation(bot, 10);
+        client.emit('entity_status', { entityId: 7, entityStatus: 24 });
+        client.emit('declare_commands', { rootIndex: 0, nodes: [{ children: [1] }, { name: 'minecraft:op' }] });
+        await assert.rejects(rejected.attest(), /operator-only/);
+        assert.equal(client.listenerCount('entity_status'), 0);
+        assert.equal(client.listenerCount('declare_commands'), 0);
+
+        const ambiguous = prepareOwnEntityAttestation(bot, 10);
+        client.emit('entity_status', { entityId: 8, entityStatus: 24 });
+        client.emit('declare_commands', { rootIndex: 0, nodes: [{ children: [1] }, { name: 'help' }] });
+        await assert.rejects(ambiguous.attest(), /could not be established/);
+        assert.equal(client.listenerCount('entity_status'), 0);
+        assert.equal(client.listenerCount('declare_commands'), 0);
+
+        const operator = prepareOwnEntityAttestation(bot, 10);
+        client.emit('entity_status', { entityId: 7, entityStatus: 28 });
+        await assert.rejects(operator.attest(), /operator permission/);
+        assert.equal(client.listenerCount('entity_status'), 0);
+        assert.equal(client.listenerCount('declare_commands'), 0);
+    });
+
+    test('command-spec import failure replies with an empty list without unhandled rejection', () => {
+        const script = `
+            import assert from 'node:assert/strict';
+            import { registerHooks } from 'node:module';
+            const handlers = new Map();
+            globalThis.testSocket = {
+                on(name, fn) { handlers.set(name, fn); if (name === 'connect') queueMicrotask(fn); },
+                emit(name, ...args) { if (name === 'get-settings') args.at(-1)({ settings: {} }); }
+            };
+            registerHooks({ resolve(specifier, context, next) {
+                if (context.parentURL?.endsWith('/src/agent/mindserver_proxy.js')) {
+                    if (specifier === 'socket.io-client') return { url: 'data:text/javascript,export const io = () => globalThis.testSocket', shortCircuit: true };
+                    if (specifier === './commands/index.js') throw new Error('simulated import failure');
+                }
+                return next(specifier, context);
+            } });
+            const { serverProxy } = await import('./src/agent/mindserver_proxy.js');
+            await serverProxy.connect('test', 1);
+            let calls = 0;
+            await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('missing response')), 1000);
+                handlers.get('get-commands')((commands) => { calls++; clearTimeout(timer); assert.deepEqual(commands, []); resolve(); });
+            });
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(calls, 1);
+        `;
+        const result = spawnSync(process.execPath, ['--unhandled-rejections=strict', '--input-type=module', '-e', script],
+            { cwd: process.cwd(), encoding: 'utf8', timeout: 5000 });
+        assert.equal(result.status, 0, result.stderr);
+    });
+
+    test('RCON harness accepts only self-creative, bounded self-teleport, and volume-limited air fills', async () => {
+        const bounds = parseInclusiveBounds('0,0,0:63,31,63');
+        const commands = [];
+        const rcon = { run: (command) => { commands.push(command); return Promise.resolve('ok'); } };
+        const context = { username: 'ProbeBuilder', bounds };
+        assert.equal(await runAllowlistedRconCommand(rcon, 'gamemode creative ProbeBuilder', context), 'ok');
+        assert.equal(await runAllowlistedRconCommand(rcon, 'tp ProbeBuilder 63 31 63', context), 'ok');
+        assert.equal(await runAllowlistedRconCommand(rcon, 'fill 0 0 0 31 31 31 air', context), 'ok');
+        for (const command of ['list', 'gamemode survival ProbeBuilder', 'gamemode creative OtherPlayer',
+            'op ProbeBuilder', 'tp OtherPlayer 1 2 3', 'tp ProbeBuilder 64 0 0',
+            'fill 0 0 0 32 31 31 air', 'fill 0 0 0 63 31 63 stone']) {
+            await assert.rejects(runAllowlistedRconCommand(rcon, command, context));
+        }
+        assert.equal(commands.length, 3);
+        const chunks = [...inclusiveFillChunks(parseInclusiveBounds('0,0,0:32,0,0'))];
+        assert.equal(chunks.length, 2);
+        assert.ok(chunks.every(({ from, to }) => (to.x - from.x + 1) <= MAX_RCON_FILL_VOLUME));
+        assert.deepEqual(chunks.at(-1), { from: { x: 32, y: 0, z: 0 }, to: { x: 32, y: 0, z: 0 } });
+
+        const requestedBounds = parseInclusiveBounds('-114,156,40:-14,256,140');
+        const requestedVolume = 101 ** 3;
+        assert.equal(requestedVolume, 1_030_301);
+        assert.ok(requestedVolume <= MAX_RCON_CLEANUP_VOLUME);
+        const cleanupChunks = [...inclusiveFillChunks(requestedBounds)];
+        assert.equal(cleanupChunks.length, 64);
+        assert.equal(cleanupChunks.reduce((volume, { from, to }) => volume +
+            (to.x - from.x + 1) * (to.y - from.y + 1) * (to.z - from.z + 1), 0), requestedVolume);
+        assert.ok(cleanupChunks.every(({ from, to }) =>
+            (to.x - from.x + 1) * (to.y - from.y + 1) * (to.z - from.z + 1) <= MAX_RCON_FILL_VOLUME));
+    });
 
     test('SCHEMATICS_DIR environment value overrides configuration', () => {
         assert.equal(resolveSchematicsDirectory({
